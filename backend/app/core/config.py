@@ -1,0 +1,110 @@
+"""Application configuration loaded strictly from environment variables."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+
+def _load_env_file() -> None:
+    """Load .env from repository root or backend directory if present."""
+    if os.getenv("SKIP_DOTENV", "").lower() in {"1", "true", "yes"}:
+        return
+    repo_root_env = Path(__file__).resolve().parents[3] / ".env"
+    backend_env = Path(__file__).resolve().parents[2] / ".env"
+    for candidate in (repo_root_env, backend_env):
+        if candidate.is_file():
+            load_dotenv(dotenv_path=candidate, override=False)
+            break
+
+
+def _require_env(name: str, min_length: int = 1) -> str:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        raise RuntimeError(
+            f"Missing required environment variable: {name}. "
+            "Configure it in the environment or .env file."
+        )
+    cleaned = value.strip()
+    if len(cleaned) < min_length:
+        raise RuntimeError(
+            f"Environment variable {name} must be at least {min_length} characters long."
+        )
+    return cleaned
+
+
+def _parse_bool(value: str | None, default: bool) -> bool:
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str
+    jwt_secret_key: str
+    jwt_algorithm: str
+    jwt_expire_minutes: int
+    cookie_name: str
+    cookie_secure: bool
+    cookie_samesite: str
+    cors_origins: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SeedSettings:
+    admin_username: str
+    admin_password: str
+    setter1_username: str
+    setter1_password: str
+    setter2_username: str
+    setter2_password: str
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Load and validate runtime settings. Fails fast if secrets are missing."""
+    _load_env_file()
+    jwt_secret_key = _require_env("JWT_SECRET_KEY", min_length=16)
+    database_url = os.getenv("DATABASE_URL", "sqlite:///./exam_system.db").strip()
+    jwt_algorithm = os.getenv("JWT_ALGORITHM", "HS256").strip()
+    jwt_expire_minutes = int(os.getenv("JWT_EXPIRE_MINUTES", "30"))
+    cookie_name = os.getenv("COOKIE_NAME", "access_token").strip()
+    cookie_secure = _parse_bool(os.getenv("COOKIE_SECURE"), default=False)
+    cookie_samesite = os.getenv("COOKIE_SAMESITE", "lax").strip().lower()
+    if cookie_samesite not in {"lax", "strict", "none"}:
+        raise RuntimeError("COOKIE_SAMESITE must be one of: lax, strict, none")
+
+    raw_origins = os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    )
+    cors_origins = tuple(o.strip() for o in raw_origins.split(",") if o.strip())
+
+    return Settings(
+        database_url=database_url,
+        jwt_secret_key=jwt_secret_key,
+        jwt_algorithm=jwt_algorithm,
+        jwt_expire_minutes=jwt_expire_minutes,
+        cookie_name=cookie_name,
+        cookie_secure=cookie_secure,
+        cookie_samesite=cookie_samesite,
+        cors_origins=cors_origins,
+    )
+
+
+def get_seed_settings() -> SeedSettings:
+    """Load and validate seed credentials. Fails fast if any password is missing."""
+    _load_env_file()
+    return SeedSettings(
+        admin_username=os.getenv("SEED_ADMIN_USERNAME", "admin").strip() or "admin",
+        admin_password=_require_env("SEED_ADMIN_PASSWORD", min_length=6),
+        setter1_username=os.getenv("SEED_SETTER1_USERNAME", "setter1").strip() or "setter1",
+        setter1_password=_require_env("SEED_SETTER1_PASSWORD", min_length=6),
+        setter2_username=os.getenv("SEED_SETTER2_USERNAME", "setter2").strip() or "setter2",
+        setter2_password=_require_env("SEED_SETTER2_PASSWORD", min_length=6),
+    )

@@ -1,0 +1,200 @@
+"""Pure examination paper generation service (FastAPI-independent)."""
+
+from __future__ import annotations
+
+import random
+import secrets
+from dataclasses import dataclass
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
+
+from app.models import Paper, PaperQuestion, Question, QuestionStatus, Topic
+from app.models.entities import utc_now
+from app.services.exceptions import (
+    InsufficientQuestionPoolError,
+    InvalidGenerationConfigError,
+    NotFoundError,
+)
+from app.services.fingerprint_service import (
+    FingerprintVerificationResult,
+    create_paper_fingerprint,
+    verify_paper_integrity,
+)
+
+
+@dataclass(frozen=True)
+class PaperGenerationConfig:
+    """Extensible configuration for exam paper generation (Phase 1 -> Phase 3+)."""
+
+    total_questions: int = 10
+    per_topic_quota: int = 5
+    required_status: QuestionStatus = QuestionStatus.APPROVED
+    max_per_setter: int | None = None
+    topic_ids: tuple[int, ...] | None = None
+
+
+def generate_paper(
+    db: Session,
+    *,
+    created_by_user_id: int,
+    config: PaperGenerationConfig | None = None,
+    seed: int | None = None,
+) -> Paper:
+    """Select eligible APPROVED questions reproducibly, persist paper, and compute fingerprint."""
+    cfg = config or PaperGenerationConfig()
+    if cfg.total_questions <= 0 or cfg.per_topic_quota <= 0:
+        raise InvalidGenerationConfigError("Question quotas must be positive integers")
+
+    if cfg.topic_ids is not None:
+        topics = list(
+            db.scalars(
+                select(Topic)
+                .where(Topic.id.in_(cfg.topic_ids))
+                .order_by(Topic.id.asc())
+            ).all()
+        )
+        if len(topics) != len(set(cfg.topic_ids)):
+            raise InvalidGenerationConfigError("One or more configured topic IDs do not exist")
+    else:
+        topics = list(db.scalars(select(Topic).order_by(Topic.id.asc())).all())
+
+    if not topics:
+        raise InsufficientQuestionPoolError("No topics exist in the question bank")
+
+    expected_total = len(topics) * cfg.per_topic_quota
+    if expected_total < cfg.total_questions:
+        raise InsufficientQuestionPoolError(
+            f"Not enough topics ({len(topics)}) with quota {cfg.per_topic_quota} "
+            f"to reach {cfg.total_questions} questions"
+        )
+    if expected_total != cfg.total_questions:
+        raise InvalidGenerationConfigError(
+            f"Topic count ({len(topics)}) * per_topic_quota ({cfg.per_topic_quota}) "
+            f"must equal total_questions ({cfg.total_questions})"
+        )
+
+    effective_seed = seed if seed is not None else secrets.randbelow(2_147_483_647)
+    rng = random.Random(effective_seed)
+
+    selected_ids: list[int] = []
+    setter_counts: dict[int, int] = {}
+
+    for topic in topics:
+        rows = db.execute(
+            select(Question.id, Question.setter_id)
+            .where(
+                Question.topic_id == topic.id,
+                Question.status == cfg.required_status,
+            )
+            .order_by(Question.id.asc())
+        ).all()
+
+        if cfg.max_per_setter is None:
+            eligible_ids = [row.id for row in rows]
+            if len(eligible_ids) < cfg.per_topic_quota:
+                raise InsufficientQuestionPoolError(
+                    f"Insufficient {cfg.required_status.value} questions for topic "
+                    f"'{topic.name}': need {cfg.per_topic_quota}, found {len(eligible_ids)}"
+                )
+            chosen = rng.sample(eligible_ids, cfg.per_topic_quota)
+            selected_ids.extend(chosen)
+        else:
+            candidates = [(row.id, row.setter_id) for row in rows]
+            rng.shuffle(candidates)
+            chosen_for_topic: list[int] = []
+            for qid, sid in candidates:
+                if setter_counts.get(sid, 0) < cfg.max_per_setter:
+                    chosen_for_topic.append(qid)
+                    setter_counts[sid] = setter_counts.get(sid, 0) + 1
+                    if len(chosen_for_topic) == cfg.per_topic_quota:
+                        break
+            if len(chosen_for_topic) < cfg.per_topic_quota:
+                raise InsufficientQuestionPoolError(
+                    f"Insufficient {cfg.required_status.value} questions for topic "
+                    f"'{topic.name}' satisfying max_per_setter={cfg.max_per_setter}"
+                )
+            selected_ids.extend(chosen_for_topic)
+
+    rng.shuffle(selected_ids)
+    generated_at = utc_now()
+
+    paper = Paper(
+        created_by=created_by_user_id,
+        created_at=generated_at,
+        random_seed=effective_seed,
+        manifest_json="",
+        fingerprint_sha256="",
+    )
+    db.add(paper)
+    db.flush()
+
+    for pos, qid in enumerate(selected_ids, start=1):
+        db.add(PaperQuestion(paper_id=paper.id, question_id=qid, position=pos))
+
+    fp = create_paper_fingerprint(
+        paper_id=paper.id,
+        generated_at=generated_at,
+        question_ids=selected_ids,
+    )
+    paper.manifest_json = fp.manifest_json
+    paper.fingerprint_sha256 = fp.fingerprint_sha256
+
+    db.commit()
+    return get_paper_detail(db, paper.id)
+
+
+def list_papers(db: Session) -> list[Paper]:
+    """List all generated papers newest-first."""
+    stmt = (
+        select(Paper)
+        .options(joinedload(Paper.creator), joinedload(Paper.paper_questions))
+        .order_by(Paper.created_at.desc(), Paper.id.desc())
+    )
+    return list(db.scalars(stmt).unique().all())
+
+
+def get_paper_detail(db: Session, paper_id: int) -> Paper:
+    """Fetch a paper with its ordered questions and relations."""
+    stmt = (
+        select(Paper)
+        .options(
+            joinedload(Paper.creator),
+            joinedload(Paper.paper_questions)
+            .joinedload(PaperQuestion.question)
+            .joinedload(Question.topic),
+            joinedload(Paper.paper_questions)
+            .joinedload(PaperQuestion.question)
+            .joinedload(Question.setter),
+            joinedload(Paper.paper_questions)
+            .joinedload(PaperQuestion.question)
+            .joinedload(Question.reviewer),
+        )
+        .where(Paper.id == paper_id)
+    )
+    paper = db.scalar(stmt)
+    if paper is None:
+        raise NotFoundError(f"Paper {paper_id} not found")
+    return paper
+
+
+def verify_paper(db: Session, paper_id: int) -> FingerprintVerificationResult:
+    """Verify a paper's stored SHA-256 fingerprint against stored manifest and DB rows."""
+    paper = db.scalar(
+        select(Paper)
+        .options(joinedload(Paper.paper_questions))
+        .where(Paper.id == paper_id)
+    )
+    if paper is None:
+        raise NotFoundError(f"Paper {paper_id} not found")
+
+    ordered_rows = sorted(paper.paper_questions, key=lambda pq: pq.position)
+    ordered_question_ids = [pq.question_id for pq in ordered_rows]
+
+    return verify_paper_integrity(
+        paper_id=paper.id,
+        created_at=paper.created_at,
+        stored_manifest_json=paper.manifest_json,
+        stored_fingerprint=paper.fingerprint_sha256,
+        ordered_question_ids=ordered_question_ids,
+    )

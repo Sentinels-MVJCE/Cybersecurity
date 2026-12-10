@@ -1,0 +1,96 @@
+"""Pytest fixtures providing isolated SQLite databases via Alembic migrations."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from app.core.config import SeedSettings, get_settings
+from app.core.db import get_session_factory, reset_db_globals
+from scripts.seed import seed_database
+
+
+@pytest.fixture()
+def test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    db_path = tmp_path / "test_exam.db"
+    env_vars = {
+        "SKIP_DOTENV": "1",
+        "DATABASE_URL": f"sqlite:///{db_path.as_posix()}",
+        "JWT_SECRET_KEY": "test-only-jwt-secret-key-at-least-32-bytes",
+        "JWT_ALGORITHM": "HS256",
+        "JWT_EXPIRE_MINUTES": "30",
+        "COOKIE_NAME": "access_token",
+        "COOKIE_SECURE": "false",
+        "COOKIE_SAMESITE": "lax",
+        "SEED_ADMIN_USERNAME": "admin",
+        "SEED_ADMIN_PASSWORD": "test-admin-password",
+        "SEED_SETTER1_USERNAME": "setter1",
+        "SEED_SETTER1_PASSWORD": "test-setter1-password",
+        "SEED_SETTER2_USERNAME": "setter2",
+        "SEED_SETTER2_PASSWORD": "test-setter2-password",
+    }
+    for key, val in env_vars.items():
+        monkeypatch.setenv(key, val)
+
+    get_settings.cache_clear()
+    reset_db_globals()
+
+    alembic_cfg = Config(str(BACKEND_DIR / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
+    alembic_cfg.set_main_option("sqlalchemy.url", env_vars["DATABASE_URL"])
+    command.upgrade(alembic_cfg, "head")
+
+    yield env_vars
+
+    reset_db_globals()
+    get_settings.cache_clear()
+
+
+@pytest.fixture()
+def db_session(test_env: dict[str, str]):
+    session = get_session_factory()()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+@pytest.fixture()
+def seeded_db(db_session, test_env: dict[str, str]):
+    seed_settings = SeedSettings(
+        admin_username=test_env["SEED_ADMIN_USERNAME"],
+        admin_password=test_env["SEED_ADMIN_PASSWORD"],
+        setter1_username=test_env["SEED_SETTER1_USERNAME"],
+        setter1_password=test_env["SEED_SETTER1_PASSWORD"],
+        setter2_username=test_env["SEED_SETTER2_USERNAME"],
+        setter2_password=test_env["SEED_SETTER2_PASSWORD"],
+    )
+    seed_database(db_session, seed_settings)
+    return db_session
+
+
+@pytest.fixture()
+def client(seeded_db):
+    from app.main import create_app
+
+    app = create_app()
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+def login_client(client: TestClient, username: str, password: str) -> None:
+    response = client.post(
+        "/api/auth/login",
+        json={"username": username, "password": password},
+    )
+    assert response.status_code == 200, response.text
