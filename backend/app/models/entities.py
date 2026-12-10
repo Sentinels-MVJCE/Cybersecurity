@@ -159,6 +159,22 @@ class AttemptScopeType(str, enum.Enum):
     CLIENT_IP = "CLIENT_IP"
 
 
+class CandidateStatus(str, enum.Enum):
+    NOT_STARTED = "NOT_STARTED"
+    IN_PROGRESS = "IN_PROGRESS"
+    DISCONNECTED = "DISCONNECTED"
+    SUBMITTED = "SUBMITTED"
+
+
+class AnswerKeyReleaseStatus(str, enum.Enum):
+    SEALED = "SEALED"
+    PENDING = "PENDING"
+    AUTHORIZED = "AUTHORIZED"
+    DECRYPTED = "DECRYPTED"
+    FAILED = "FAILED"
+    REVOKED = "REVOKED"
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -1183,3 +1199,376 @@ class AuthAttemptCounter(Base):
     )
     backoff_until: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     locked_until: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+
+class ExamCandidate(Base):
+    __tablename__ = "exam_candidates"
+    __table_args__ = (
+        UniqueConstraint("assignment_id", "roll_number", name="uq_candidate_assignment_roll"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    assignment_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("centre_exam_assignments.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    centre_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_centres.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    roll_number: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    full_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    seat_label: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    credential_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[CandidateStatus] = mapped_column(
+        SAEnum(CandidateStatus, name="candidate_status"),
+        default=CandidateStatus.NOT_STARTED,
+        nullable=False,
+        index=True,
+    )
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    deadline_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    submitted_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    save_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    anomaly_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    time_extension_minutes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    time_extension_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    extended_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+    assignment: Mapped["CentreExamAssignment"] = relationship()
+    centre: Mapped["ExamCentre"] = relationship()
+    creator: Mapped["User"] = relationship(foreign_keys=[created_by])
+    extender: Mapped["User | None"] = relationship(foreign_keys=[extended_by])
+    variant: Mapped["CandidateVariant | None"] = relationship(
+        back_populates="candidate", uselist=False, cascade="all, delete-orphan"
+    )
+    submission: Mapped["CandidateSubmission | None"] = relationship(
+        back_populates="candidate", uselist=False
+    )
+
+
+class CandidateSession(Base):
+    __tablename__ = "candidate_sessions"
+    __table_args__ = (
+        Index(
+            "ix_uq_active_candidate_session",
+            "candidate_id",
+            unique=True,
+            sqlite_where=text("is_active = 1"),
+            postgresql_where=text("is_active = true"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    candidate_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_candidates.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    assignment_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("centre_exam_assignments.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    session_token_hmac: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    client_fingerprint_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    invalidated_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    invalidated_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+    candidate: Mapped["ExamCandidate"] = relationship()
+    assignment: Mapped["CentreExamAssignment"] = relationship()
+
+
+class CandidateVariant(Base):
+    """Per-candidate deterministic question & option permutation (no plaintext content)."""
+
+    __tablename__ = "candidate_variants"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    candidate_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_candidates.id", ondelete="CASCADE"), unique=True, nullable=False, index=True
+    )
+    assignment_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("centre_exam_assignments.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    package_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_packages.id", ondelete="RESTRICT"), nullable=False
+    )
+    seed_hex: Mapped[str] = mapped_column(String(64), nullable=False)
+    question_order_json: Mapped[str] = mapped_column(Text, nullable=False)
+    option_orders_json: Mapped[str] = mapped_column(Text, nullable=False)
+    variant_fingerprint_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    candidate: Mapped["ExamCandidate"] = relationship(back_populates="variant")
+    assignment: Mapped["CentreExamAssignment"] = relationship()
+    package: Mapped["ExamPackage"] = relationship()
+
+
+class CandidateAnswer(Base):
+    __tablename__ = "candidate_answers"
+    __table_args__ = (
+        UniqueConstraint("candidate_id", "question_ref", name="uq_candidate_answer_question"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    candidate_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_candidates.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    assignment_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("centre_exam_assignments.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    question_ref: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    selected_original_option: Mapped[str] = mapped_column(String(1), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_client_request_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    saved_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+    candidate: Mapped["ExamCandidate"] = relationship()
+    assignment: Mapped["CentreExamAssignment"] = relationship()
+
+
+class CandidateAnswerRequest(Base):
+    __tablename__ = "candidate_answer_requests"
+    __table_args__ = (
+        UniqueConstraint("candidate_id", "client_request_id", name="uq_candidate_answer_request_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    candidate_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_candidates.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    client_request_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    question_ref: Mapped[str] = mapped_column(String(64), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+
+class CandidateSubmission(Base):
+    __tablename__ = "candidate_submissions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    candidate_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_candidates.id", ondelete="RESTRICT"), unique=True, nullable=False, index=True
+    )
+    assignment_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("centre_exam_assignments.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    total_answered: Mapped[int] = mapped_column(Integer, nullable=False)
+    submission_digest_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    receipt_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    client_request_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    submitted_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    candidate: Mapped["ExamCandidate"] = relationship(back_populates="submission")
+    assignment: Mapped["CentreExamAssignment"] = relationship()
+
+
+class CandidateAttemptCounter(Base):
+    __tablename__ = "candidate_attempt_counters"
+    __table_args__ = (
+        UniqueConstraint("scope_type", "scope_key", name="uq_candidate_attempt_scope"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    scope_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    scope_key: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    first_attempt_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    last_attempt_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    backoff_until: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    locked_until: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+
+class EncryptedAnswerBackup(Base):
+    __tablename__ = "encrypted_answer_backups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    assignment_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("centre_exam_assignments.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    centre_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_centres.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    trigger_reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    candidate_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    storage_path: Mapped[str] = mapped_column(String(255), nullable=False)
+    ciphertext_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    wrapped_key_ref: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_by_label: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    assignment: Mapped["CentreExamAssignment"] = relationship()
+    centre: Mapped["ExamCentre"] = relationship()
+
+
+class AnswerKeyPackage(Base):
+    __tablename__ = "answer_key_packages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    assignment_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("centre_exam_assignments.id", ondelete="RESTRICT"), unique=True, nullable=False, index=True
+    )
+    centre_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_centres.id", ondelete="RESTRICT"), nullable=False
+    )
+    exam_session_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_sessions.id", ondelete="RESTRICT"), nullable=False
+    )
+    paper_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("papers.id", ondelete="RESTRICT"), nullable=False
+    )
+    package_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_packages.id", ondelete="RESTRICT"), nullable=False
+    )
+    package_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    ephemeral_pub_b64: Mapped[str] = mapped_column(String(128), nullable=False)
+    wrapped_dek_b64: Mapped[str] = mapped_column(Text, nullable=False)
+    wrap_nonce_b64: Mapped[str] = mapped_column(String(64), nullable=False)
+    ciphertext_b64: Mapped[str] = mapped_column(Text, nullable=False)
+    payload_nonce_b64: Mapped[str] = mapped_column(String(64), nullable=False)
+    key_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    recipient_key_ref: Mapped[str] = mapped_column(String(128), nullable=False)
+    signature_b64: Mapped[str] = mapped_column(String(256), nullable=False)
+    signing_key_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[AnswerKeyReleaseStatus] = mapped_column(
+        SAEnum(AnswerKeyReleaseStatus, name="answer_key_release_status"),
+        default=AnswerKeyReleaseStatus.SEALED,
+        nullable=False,
+        index=True,
+    )
+    required_threshold: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    authorized_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    decrypted_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    score_summary_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    assignment: Mapped["CentreExamAssignment"] = relationship()
+    centre: Mapped["ExamCentre"] = relationship()
+    exam_session: Mapped["ExamSession"] = relationship()
+    paper: Mapped["Paper"] = relationship()
+    package: Mapped["ExamPackage"] = relationship()
+    creator: Mapped["User"] = relationship(foreign_keys=[created_by])
+    approvals: Mapped[list["AnswerKeyCustodianApproval"]] = relationship(
+        back_populates="answer_key",
+        order_by="AnswerKeyCustodianApproval.approved_at.asc()",
+        cascade="all, delete-orphan",
+    )
+
+
+class AnswerKeyCustodianApproval(Base):
+    __tablename__ = "answer_key_custodian_approvals"
+    __table_args__ = (
+        UniqueConstraint("answer_key_id", "custodian_id", name="uq_ak_custodian_approval"),
+        UniqueConstraint("answer_key_id", "share_index", name="uq_ak_share_index"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    answer_key_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("answer_key_packages.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    custodian_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("key_custodians.id", ondelete="RESTRICT"), nullable=False
+    )
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    share_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    approved_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    answer_key: Mapped["AnswerKeyPackage"] = relationship(back_populates="approvals")
+    custodian: Mapped["KeyCustodian"] = relationship()
+    user: Mapped["User"] = relationship()
+
+
+class SyncBundleRecord(Base):
+    __tablename__ = "sync_bundles"
+    __table_args__ = (
+        UniqueConstraint("bundle_uuid", "direction", name="uq_sync_bundle_uuid_direction"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    bundle_uuid: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    assignment_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("centre_exam_assignments.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    centre_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_centres.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    direction: Mapped[str] = mapped_column(String(16), nullable=False)
+    bundle_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    signature_b64: Mapped[str] = mapped_column(String(256), nullable=False)
+    signing_key_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    record_counts_json: Mapped[str] = mapped_column(Text, nullable=False)
+    storage_path: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    actor_username: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    assignment: Mapped["CentreExamAssignment"] = relationship()
+    centre: Mapped["ExamCentre"] = relationship()

@@ -4,14 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+import hmac
+from datetime import datetime, timezone
+
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.core.auth import TokenError, decode_access_token
 from app.core.config import get_settings
 from app.core.db import get_db
-from app.models import KeyCustodian, User, UserRole
+from app.models import CandidateSession, ExamCandidate, KeyCustodian, User, UserRole
 
 
 def get_current_user(
@@ -85,3 +88,68 @@ def require_key_custodian(
             detail="Authenticated administrator is not an authorized key custodian",
         )
     return current_admin, custodian
+
+
+def _as_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def get_current_candidate_session(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> tuple[ExamCandidate, CandidateSession]:
+    """Authenticate an offline CBT candidate via httpOnly HMAC token + client fingerprint."""
+    from app.services.cbt_service import (
+        compute_client_fingerprint_hash,
+        compute_session_token_hmac,
+    )
+
+    settings = get_settings()
+    if settings.lan_strict_origin_check and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        origin = request.headers.get("origin")
+        if origin and origin not in settings.cors_origins:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-origin candidate request blocked by LAN origin policy",
+            )
+
+    raw_token = request.cookies.get(settings.candidate_cookie_name)
+    if not raw_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Candidate authentication required",
+        )
+
+    token_hmac = compute_session_token_hmac(raw_token)
+    sess = db.scalar(
+        select(CandidateSession)
+        .options(
+            joinedload(CandidateSession.candidate).joinedload(ExamCandidate.assignment),
+            joinedload(CandidateSession.candidate).joinedload(ExamCandidate.centre),
+            joinedload(CandidateSession.candidate).joinedload(ExamCandidate.submission),
+        )
+        .where(CandidateSession.session_token_hmac == token_hmac)
+    )
+    if sess is None or not sess.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Candidate session is invalid or superseded by a newer login",
+        )
+    now = datetime.now(timezone.utc)
+    if now > _as_utc(sess.expires_at):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Candidate session has expired",
+        )
+
+    fp_hash = compute_client_fingerprint_hash(
+        request.headers.get("user-agent", ""),
+        request.headers.get("x-client-fingerprint", ""),
+    )
+    if not hmac.compare_digest(sess.client_fingerprint_hash, fp_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Candidate session client fingerprint mismatch",
+        )
+
+    return sess.candidate, sess

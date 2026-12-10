@@ -69,6 +69,15 @@ class Settings:
     release_clock_drift_seconds: int = 30
     offline_allow_unchecked_revocation: bool = True
     require_separate_release_initiator: bool = False
+    candidate_cookie_name: str = "candidate_session"
+    candidate_session_ttl_seconds: int = 14400
+    candidate_auth_max_attempts: int = 5
+    candidate_auth_lockout_seconds: int = 300
+    candidate_auth_backoff_base_seconds: int = 0
+    backup_storage_dir: str = ""
+    sync_export_dir: str = ""
+    backup_save_interval: int = 5
+    lan_strict_origin_check: bool = False
 
 
 @dataclass(frozen=True)
@@ -154,6 +163,27 @@ def get_settings() -> Settings:
     require_separate_release_initiator = _parse_bool(
         os.getenv("REQUIRE_SEPARATE_RELEASE_INITIATOR"), default=False
     )
+    candidate_cookie_name = os.getenv("CANDIDATE_COOKIE_NAME", "candidate_session").strip()
+    candidate_session_ttl_seconds = int(
+        os.getenv("CANDIDATE_SESSION_TTL_SECONDS", "14400")
+    )
+    candidate_auth_max_attempts = int(os.getenv("CANDIDATE_AUTH_MAX_ATTEMPTS", "5"))
+    candidate_auth_lockout_seconds = int(
+        os.getenv("CANDIDATE_AUTH_LOCKOUT_SECONDS", "300")
+    )
+    candidate_auth_backoff_base_seconds = int(
+        os.getenv("CANDIDATE_AUTH_BACKOFF_BASE_SECONDS", "0")
+    )
+    backup_storage_dir = os.getenv(
+        "BACKUP_STORAGE_DIR", str(backend_root / "storage" / "backups")
+    ).strip()
+    sync_export_dir = os.getenv(
+        "SYNC_EXPORT_DIR", str(backend_root / "storage" / "sync")
+    ).strip()
+    backup_save_interval = max(1, int(os.getenv("BACKUP_SAVE_INTERVAL", "5")))
+    lan_strict_origin_check = _parse_bool(
+        os.getenv("LAN_STRICT_ORIGIN_CHECK"), default=False
+    )
 
     return Settings(
         database_url=database_url,
@@ -180,6 +210,15 @@ def get_settings() -> Settings:
         release_clock_drift_seconds=release_clock_drift_seconds,
         offline_allow_unchecked_revocation=offline_allow_unchecked_revocation,
         require_separate_release_initiator=require_separate_release_initiator,
+        candidate_cookie_name=candidate_cookie_name,
+        candidate_session_ttl_seconds=candidate_session_ttl_seconds,
+        candidate_auth_max_attempts=candidate_auth_max_attempts,
+        candidate_auth_lockout_seconds=candidate_auth_lockout_seconds,
+        candidate_auth_backoff_base_seconds=candidate_auth_backoff_base_seconds,
+        backup_storage_dir=backup_storage_dir,
+        sync_export_dir=sync_export_dir,
+        backup_save_interval=backup_save_interval,
+        lan_strict_origin_check=lan_strict_origin_check,
     )
 
 

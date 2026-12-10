@@ -128,3 +128,11 @@ def get_central_store(settings: Settings) -> LocalPackageStore:
 
 def get_centre_store(settings: Settings) -> LocalPackageStore:
     return LocalPackageStore(settings.package_centre_dir)
+
+
+def get_backup_store(settings: Settings) -> LocalPackageStore:
+    return LocalPackageStore(settings.backup_storage_dir)
+
+
+def get_sync_store(settings: Settings) -> LocalPackageStore:
+    return LocalPackageStore(settings.sync_export_dir)

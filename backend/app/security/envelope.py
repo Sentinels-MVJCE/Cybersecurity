@@ -366,3 +366,168 @@ def unwrap_and_decrypt_phase3b_package(
         _wipe_bytearray(shared_buf)
         _wipe_bytearray(kek_buf)
         _wipe_bytearray(dek_buf)
+
+
+@dataclass(frozen=True)
+class GenericSealedBlob:
+    ephemeral_pub_b64: str | None
+    wrapped_dek_b64: str
+    wrap_nonce_b64: str
+    payload_nonce_b64: str
+    ciphertext_b64: str
+    recipient_key_ref: str
+
+
+def _derive_purpose_kek(shared_secret: bytes, *, info: bytes) -> bytes:
+    return HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=None,
+        info=info,
+    ).derive(shared_secret)
+
+
+def seal_blob_to_master_pub(
+    *,
+    master_public_key_b64: str,
+    plaintext_bytes: bytes,
+    aad_bytes: bytes,
+    hkdf_info: bytes,
+) -> GenericSealedBlob:
+    """Encrypt bytes with a fresh 256-bit DEK and wrap DEK via X25519+HKDF to master public key."""
+    dek_buf: bytearray | None = None
+    shared_buf: bytearray | None = None
+    kek_buf: bytearray | None = None
+    try:
+        master_pub = X25519PublicKey.from_public_bytes(_b64d(master_public_key_b64))
+        dek_buf = bytearray(AESGCM.generate_key(bit_length=256))
+        payload_nonce = os.urandom(12)
+        ciphertext = AESGCM(bytes(dek_buf)).encrypt(
+            payload_nonce, plaintext_bytes, aad_bytes
+        )
+        ephemeral_priv = X25519PrivateKey.generate()
+        ephemeral_pub_bytes = ephemeral_priv.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+        shared_buf = bytearray(ephemeral_priv.exchange(master_pub))
+        kek_buf = bytearray(_derive_purpose_kek(bytes(shared_buf), info=hkdf_info))
+        wrap_nonce = os.urandom(12)
+        wrapped_dek = AESGCM(bytes(kek_buf)).encrypt(
+            wrap_nonce, bytes(dek_buf), aad_bytes
+        )
+        return GenericSealedBlob(
+            ephemeral_pub_b64=_b64e(ephemeral_pub_bytes),
+            wrapped_dek_b64=_b64e(wrapped_dek),
+            wrap_nonce_b64=_b64e(wrap_nonce),
+            payload_nonce_b64=_b64e(payload_nonce),
+            ciphertext_b64=_b64e(ciphertext),
+            recipient_key_ref=compute_recipient_key_ref(master_public_key_b64),
+        )
+    finally:
+        _wipe_bytearray(dek_buf)
+        _wipe_bytearray(shared_buf)
+        _wipe_bytearray(kek_buf)
+
+
+def unwrap_blob_with_master_priv(
+    *,
+    master_private_bytes: bytes | bytearray,
+    ephemeral_pub_b64: str,
+    wrapped_dek_b64: str,
+    wrap_nonce_b64: str,
+    payload_nonce_b64: str,
+    ciphertext_b64: str,
+    aad_bytes: bytes,
+    hkdf_info: bytes,
+) -> bytearray:
+    """Unwrap DEK using reconstructed X25519 master private key and decrypt AES-256-GCM blob."""
+    shared_buf: bytearray | None = None
+    kek_buf: bytearray | None = None
+    dek_buf: bytearray | None = None
+    try:
+        master_priv = X25519PrivateKey.from_private_bytes(bytes(master_private_bytes))
+        ephemeral_pub = X25519PublicKey.from_public_bytes(_b64d(ephemeral_pub_b64))
+        shared_buf = bytearray(master_priv.exchange(ephemeral_pub))
+        kek_buf = bytearray(_derive_purpose_kek(bytes(shared_buf), info=hkdf_info))
+        dek_buf = bytearray(
+            AESGCM(bytes(kek_buf)).decrypt(
+                _b64d(wrap_nonce_b64), _b64d(wrapped_dek_b64), aad_bytes
+            )
+        )
+        plaintext = AESGCM(bytes(dek_buf)).decrypt(
+            _b64d(payload_nonce_b64), _b64d(ciphertext_b64), aad_bytes
+        )
+        return bytearray(plaintext)
+    except (InvalidTag, ValueError, TypeError) as exc:
+        raise EnvelopeDecryptionError("Failed to unwrap or decrypt sealed blob") from exc
+    finally:
+        _wipe_bytearray(shared_buf)
+        _wipe_bytearray(kek_buf)
+        _wipe_bytearray(dek_buf)
+
+
+def seal_blob_with_hkdf_key(
+    *,
+    base_secret: bytes,
+    plaintext_bytes: bytes,
+    aad_bytes: bytes,
+    hkdf_info: bytes,
+    recipient_key_ref: str,
+) -> GenericSealedBlob:
+    """Encrypt bytes with a fresh 256-bit DEK and wrap DEK using a server-env HKDF transport key."""
+    dek_buf: bytearray | None = None
+    kek_buf: bytearray | None = None
+    try:
+        dek_buf = bytearray(AESGCM.generate_key(bit_length=256))
+        payload_nonce = os.urandom(12)
+        ciphertext = AESGCM(bytes(dek_buf)).encrypt(
+            payload_nonce, plaintext_bytes, aad_bytes
+        )
+        kek_buf = bytearray(_derive_purpose_kek(base_secret, info=hkdf_info))
+        wrap_nonce = os.urandom(12)
+        wrapped_dek = AESGCM(bytes(kek_buf)).encrypt(
+            wrap_nonce, bytes(dek_buf), aad_bytes
+        )
+        return GenericSealedBlob(
+            ephemeral_pub_b64=None,
+            wrapped_dek_b64=_b64e(wrapped_dek),
+            wrap_nonce_b64=_b64e(wrap_nonce),
+            payload_nonce_b64=_b64e(payload_nonce),
+            ciphertext_b64=_b64e(ciphertext),
+            recipient_key_ref=recipient_key_ref,
+        )
+    finally:
+        _wipe_bytearray(dek_buf)
+        _wipe_bytearray(kek_buf)
+
+
+def unwrap_blob_with_hkdf_key(
+    *,
+    base_secret: bytes,
+    wrapped_dek_b64: str,
+    wrap_nonce_b64: str,
+    payload_nonce_b64: str,
+    ciphertext_b64: str,
+    aad_bytes: bytes,
+    hkdf_info: bytes,
+) -> bytearray:
+    """Unwrap DEK via server-env HKDF transport key and decrypt AES-256-GCM payload."""
+    kek_buf: bytearray | None = None
+    dek_buf: bytearray | None = None
+    try:
+        kek_buf = bytearray(_derive_purpose_kek(base_secret, info=hkdf_info))
+        dek_buf = bytearray(
+            AESGCM(bytes(kek_buf)).decrypt(
+                _b64d(wrap_nonce_b64), _b64d(wrapped_dek_b64), aad_bytes
+            )
+        )
+        plaintext = AESGCM(bytes(dek_buf)).decrypt(
+            _b64d(payload_nonce_b64), _b64d(ciphertext_b64), aad_bytes
+        )
+        return bytearray(plaintext)
+    except (InvalidTag, ValueError, TypeError) as exc:
+        raise EnvelopeDecryptionError("Failed to unwrap or decrypt transport blob") from exc
+    finally:
+        _wipe_bytearray(kek_buf)
+        _wipe_bytearray(dek_buf)
