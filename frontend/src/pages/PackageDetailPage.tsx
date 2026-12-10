@@ -199,9 +199,19 @@ export function PackageDetailPage() {
               : "Inspect package integrity, centre download progress, verification, and offline readiness."}
           </p>
         </div>
-        <Link to="/admin/packages" className="btn">
-          Back to Packages
-        </Link>
+        <div className="actions-row">
+          {pkg && (
+            <Link
+              to={`/admin/secure-release?assignment=${encodeURIComponent(pkg.assignment_public_id)}`}
+              className="btn btn-primary"
+            >
+              Secure Release Workflow
+            </Link>
+          )}
+          <Link to="/admin/packages" className="btn">
+            Back to Packages
+          </Link>
+        </div>
       </div>
 
       {error && (

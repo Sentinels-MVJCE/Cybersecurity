@@ -58,6 +58,17 @@ class Settings:
     package_chunk_size_bytes: int
     package_max_bytes: int
     package_readiness_max_age_seconds: int
+    app_deployment_mode: str = "CENTRAL_ONLINE"
+    centre_auth_hmac_key: str = ""
+    centre_auth_code_ttl_seconds: int = 86400
+    auth_max_attempts: int = 5
+    auth_lockout_seconds: int = 300
+    auth_backoff_base_seconds: int = 2
+    release_share_session_ttl_seconds: int = 900
+    release_handle_ttl_seconds: int = 14400
+    release_clock_drift_seconds: int = 30
+    offline_allow_unchecked_revocation: bool = True
+    require_separate_release_initiator: bool = False
 
 
 @dataclass(frozen=True)
@@ -114,6 +125,36 @@ def get_settings() -> Settings:
     if package_max_bytes < package_chunk_size_bytes:
         raise RuntimeError("PACKAGE_MAX_BYTES must be >= PACKAGE_CHUNK_SIZE_BYTES")
 
+    app_deployment_mode = (
+        os.getenv("APP_DEPLOYMENT_MODE", "CENTRAL_ONLINE").strip().upper()
+    )
+    if app_deployment_mode not in {"CENTRAL_ONLINE", "OFFLINE_CENTRE"}:
+        raise RuntimeError(
+            "APP_DEPLOYMENT_MODE must be CENTRAL_ONLINE or OFFLINE_CENTRE"
+        )
+    centre_auth_hmac_key = os.getenv("CENTRE_AUTH_HMAC_KEY", "").strip()
+    centre_auth_code_ttl_seconds = int(
+        os.getenv("CENTRE_AUTH_CODE_TTL_SECONDS", "86400")
+    )
+    auth_max_attempts = int(os.getenv("AUTH_MAX_ATTEMPTS", "5"))
+    auth_lockout_seconds = int(os.getenv("AUTH_LOCKOUT_SECONDS", "300"))
+    auth_backoff_base_seconds = int(os.getenv("AUTH_BACKOFF_BASE_SECONDS", "2"))
+    release_share_session_ttl_seconds = int(
+        os.getenv("RELEASE_SHARE_SESSION_TTL_SECONDS", "900")
+    )
+    release_handle_ttl_seconds = int(
+        os.getenv("RELEASE_HANDLE_TTL_SECONDS", "14400")
+    )
+    release_clock_drift_seconds = int(
+        os.getenv("RELEASE_CLOCK_DRIFT_SECONDS", "30")
+    )
+    offline_allow_unchecked_revocation = _parse_bool(
+        os.getenv("OFFLINE_ALLOW_UNCHECKED_REVOCATION"), default=True
+    )
+    require_separate_release_initiator = _parse_bool(
+        os.getenv("REQUIRE_SEPARATE_RELEASE_INITIATOR"), default=False
+    )
+
     return Settings(
         database_url=database_url,
         jwt_secret_key=jwt_secret_key,
@@ -128,6 +169,17 @@ def get_settings() -> Settings:
         package_chunk_size_bytes=package_chunk_size_bytes,
         package_max_bytes=package_max_bytes,
         package_readiness_max_age_seconds=package_readiness_max_age_seconds,
+        app_deployment_mode=app_deployment_mode,
+        centre_auth_hmac_key=centre_auth_hmac_key,
+        centre_auth_code_ttl_seconds=centre_auth_code_ttl_seconds,
+        auth_max_attempts=auth_max_attempts,
+        auth_lockout_seconds=auth_lockout_seconds,
+        auth_backoff_base_seconds=auth_backoff_base_seconds,
+        release_share_session_ttl_seconds=release_share_session_ttl_seconds,
+        release_handle_ttl_seconds=release_handle_ttl_seconds,
+        release_clock_drift_seconds=release_clock_drift_seconds,
+        offline_allow_unchecked_revocation=offline_allow_unchecked_revocation,
+        require_separate_release_initiator=require_separate_release_initiator,
     )
 
 

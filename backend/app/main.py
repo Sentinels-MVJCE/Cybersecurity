@@ -10,10 +10,21 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import admin, assignments, auth, centres, packages, questions, topics
+from app.api import (
+    admin,
+    assignments,
+    auth,
+    centres,
+    packages,
+    questions,
+    releases,
+    topics,
+)
 from app.core.config import get_settings
 from app.core.db import get_session_factory
 from app.services.batch_job_service import recover_interrupted_jobs
+from app.services.release_memory import wipe_all_in_memory_release_state
+from app.services.release_service import recover_interrupted_releases
 
 
 @asynccontextmanager
@@ -22,7 +33,11 @@ async def lifespan(_app: FastAPI):
     get_settings()
     with get_session_factory()() as db:
         recover_interrupted_jobs(db)
-    yield
+        recover_interrupted_releases(db)
+    try:
+        yield
+    finally:
+        wipe_all_in_memory_release_state()
 
 
 def create_app() -> FastAPI:
@@ -53,6 +68,7 @@ def create_app() -> FastAPI:
     app.include_router(centres.router)
     app.include_router(assignments.router)
     app.include_router(packages.router)
+    app.include_router(releases.router)
 
     dist_dir = (Path(__file__).resolve().parents[2] / "frontend" / "dist").resolve()
     index_file = dist_dir / "index.html"

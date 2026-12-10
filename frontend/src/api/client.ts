@@ -746,3 +746,142 @@ export function verifyBatchPaper(
     { method: "POST" }
   );
 }
+
+export function provisionCentreAuthCode(payload: {
+  assignment_public_id: string;
+  centre_public_id: string;
+  ttl_seconds?: number;
+}): Promise<import("./types").CentreAuthCodeProvisionResponse> {
+  return request<import("./types").CentreAuthCodeProvisionResponse>(
+    "/api/admin/releases/auth-codes",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function fetchCentreAuthCodes(
+  assignmentPublicId?: string
+): Promise<import("./types").CentreAuthCode[]> {
+  const params = new URLSearchParams();
+  if (assignmentPublicId) params.set("assignment_public_id", assignmentPublicId);
+  const qs = params.toString();
+  return request<import("./types").CentreAuthCode[]>(
+    `/api/admin/releases/auth-codes${qs ? `?${qs}` : ""}`
+  );
+}
+
+export function revokeCentreAuthCode(
+  codePublicId: string,
+  reason: string,
+  centrePublicId?: string
+): Promise<import("./types").CentreAuthCode> {
+  return request<import("./types").CentreAuthCode>(
+    `/api/admin/releases/auth-codes/${encodeURIComponent(codePublicId)}/revoke`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        reason,
+        ...(centrePublicId ? { centre_public_id: centrePublicId } : {}),
+      }),
+    }
+  );
+}
+
+export function validateCentreAuthCode(payload: {
+  assignment_public_id: string;
+  centre_public_id: string;
+  authorization_code: string;
+}): Promise<import("./types").AssignmentRelease> {
+  return request<import("./types").AssignmentRelease>(
+    "/api/admin/releases/validate-code",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function fetchAssignmentReleases(
+  assignmentPublicId?: string
+): Promise<import("./types").AssignmentRelease[]> {
+  const params = new URLSearchParams();
+  if (assignmentPublicId) params.set("assignment_public_id", assignmentPublicId);
+  const qs = params.toString();
+  return request<import("./types").AssignmentRelease[]>(
+    `/api/admin/releases${qs ? `?${qs}` : ""}`
+  );
+}
+
+export function fetchReleaseForAssignment(
+  assignmentPublicId: string
+): Promise<import("./types").AssignmentRelease> {
+  return request<import("./types").AssignmentRelease>(
+    `/api/admin/releases/assignments/${encodeURIComponent(assignmentPublicId)}`
+  );
+}
+
+export function submitReleaseCustodianShare(
+  releasePublicId: string,
+  payload: {
+    share: string;
+    assignment_public_id?: string;
+    centre_public_id?: string;
+  }
+): Promise<import("./types").AssignmentRelease> {
+  return request<import("./types").AssignmentRelease>(
+    `/api/admin/releases/${encodeURIComponent(releasePublicId)}/shares`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function triggerReleaseUnlock(
+  releasePublicId: string,
+  payload: { assignment_public_id?: string; centre_public_id?: string } = {}
+): Promise<import("./types").AssignmentRelease> {
+  return request<import("./types").AssignmentRelease>(
+    `/api/admin/releases/${encodeURIComponent(releasePublicId)}/unlock`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function revokeAssignmentRelease(
+  releasePublicId: string,
+  reason: string,
+  centrePublicId?: string
+): Promise<import("./types").AssignmentRelease> {
+  return request<import("./types").AssignmentRelease>(
+    `/api/admin/releases/${encodeURIComponent(releasePublicId)}/revoke`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        reason,
+        ...(centrePublicId ? { centre_public_id: centrePublicId } : {}),
+      }),
+    }
+  );
+}
+
+export function rearmAssignmentRelease(
+  releasePublicId: string,
+  reason: string,
+  centrePublicId?: string
+): Promise<import("./types").AssignmentRelease> {
+  return request<import("./types").AssignmentRelease>(
+    `/api/admin/releases/${encodeURIComponent(releasePublicId)}/rearm`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        reason,
+        ...(centrePublicId ? { centre_public_id: centrePublicId } : {}),
+      }),
+    }
+  );
+}

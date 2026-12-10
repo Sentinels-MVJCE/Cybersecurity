@@ -58,3 +58,11 @@ class PaperAssignmentValidationError(ServiceError):
         self.message = message
         self.paper_errors = paper_errors
         self.status_code = status_code
+
+
+class RateLimitError(ServiceError):
+    """Raised when brute-force protection triggers backoff or lockout."""
+
+    def __init__(self, message: str, *, retry_after_seconds: int = 60) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = max(1, int(retry_after_seconds))

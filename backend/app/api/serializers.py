@@ -8,6 +8,8 @@ import math
 from fastapi import HTTPException, status
 
 from app.models import (
+    AssignmentRelease,
+    CentreAuthCode,
     CentreExamAssignment,
     ExamCentre,
     ExamPackage,
@@ -58,6 +60,12 @@ from app.schemas.batch import (
 )
 from app.schemas.paper import PaperDetailOut, PaperQuestionItemOut, PaperSummaryOut
 from app.schemas.question import QuestionOut, SetterQuestionOut
+from app.schemas.releases import (
+    AssignmentReleaseOut,
+    CentreAuthCodeOut,
+    CustodianApprovalSlotOut,
+    ReleaseVerificationSummaryItemOut,
+)
 from app.schemas.security import KeyReleaseSessionOut, PaperDistributionOut
 from app.services.exceptions import (
     DuplicateQuestionError,
@@ -69,6 +77,7 @@ from app.services.exceptions import (
     InvalidStateError,
     NotFoundError,
     PaperAssignmentValidationError,
+    RateLimitError,
     ServiceError,
 )
 
@@ -512,6 +521,12 @@ def to_exam_centre_detail_out(
 
 
 def handle_service_error(exc: ServiceError) -> HTTPException:
+    if isinstance(exc, RateLimitError):
+        return HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        )
     if isinstance(exc, NotFoundError):
         return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     if isinstance(exc, ForbiddenError):
@@ -696,4 +711,102 @@ def to_batch_paper_detail_out(paper: Paper) -> BatchPaperDetailOut:
             )
             for pq in ordered_items
         ],
+    )
+
+
+def to_centre_auth_code_out(code: CentreAuthCode) -> CentreAuthCodeOut:
+    """Serialize CentreAuthCode metadata only (never exposing raw code or HMAC verifier)."""
+    return CentreAuthCodeOut(
+        public_id=code.public_id,
+        assignment_public_id=code.assignment.public_id,
+        centre_public_id=code.centre.public_id,
+        centre_code=code.centre.centre_code,
+        session_public_id=code.exam_session.public_id,
+        session_title=code.exam_session.title,
+        package_public_id=code.package.public_id,
+        package_version=code.package_version,
+        format_version=code.format_version,
+        status=code.status,
+        expires_at=code.expires_at,
+        created_by_username=code.creator.username,
+        created_at=code.created_at,
+        used_at=code.used_at,
+        used_by_username=code.user_used_by.username if code.user_used_by else None,
+        revoked_at=code.revoked_at,
+        revoked_by_username=code.revoker.username if code.revoker else None,
+        revoke_reason=code.revoke_reason,
+    )
+
+
+def to_assignment_release_out(
+    release: AssignmentRelease,
+    *,
+    current_user: User,
+    current_user_is_custodian: bool,
+    deployment_mode: str,
+    in_memory_shares_present: int,
+    in_memory_plaintext_active: bool,
+) -> AssignmentReleaseOut:
+    """Serialize AssignmentRelease status (never exposing share tokens, DEKs, keys, or plaintext)."""
+    raw_checks = (
+        json.loads(release.verification_checks_json)
+        if release.verification_checks_json
+        else []
+    )
+    approvals_out = [
+        CustodianApprovalSlotOut(
+            custodian_username=app.user.username,
+            share_index=app.share_index,
+            approved_at=app.approved_at,
+        )
+        for app in sorted(release.approvals, key=lambda a: a.approved_at)
+    ]
+    return AssignmentReleaseOut(
+        public_id=release.public_id,
+        assignment_public_id=release.assignment.public_id,
+        centre_public_id=release.centre.public_id,
+        centre_code=release.centre.centre_code,
+        centre_name=release.centre.name,
+        session_public_id=release.exam_session.public_id,
+        session_title=release.exam_session.title,
+        start_utc=release.exam_session.start_utc,
+        end_utc=release.exam_session.end_utc,
+        timezone=release.exam_session.timezone,
+        package_public_id=release.package.public_id if release.package else None,
+        package_version=release.package.version if release.package else None,
+        package_status=release.package.status.value if release.package else None,
+        status=release.status,
+        required_threshold=release.required_threshold,
+        approvals_collected=len(approvals_out),
+        in_memory_shares_present=in_memory_shares_present,
+        in_memory_plaintext_active=in_memory_plaintext_active,
+        approvals=approvals_out,
+        current_user_is_custodian=current_user_is_custodian,
+        current_user_has_approved=any(
+            app.user_id == current_user.id for app in release.approvals
+        ),
+        initiated_by_username=release.initiator.username if release.initiator else None,
+        initiated_at=release.initiated_at,
+        code_verified_at=release.code_verified_at,
+        verified_at=release.verified_at,
+        authorized_at=release.authorized_at,
+        decrypted_at=release.decrypted_at,
+        expires_at=release.expires_at,
+        revocation_check_status=release.revocation_check_status,
+        deployment_mode=deployment_mode,
+        verification_checks=[
+            ReleaseVerificationSummaryItemOut(
+                name=str(c["name"]),
+                status=str(c["status"]),
+                detail=str(c["detail"]),
+                checked_at=str(c["checked_at"]),
+            )
+            for c in raw_checks
+        ],
+        failure_reason=release.failure_reason,
+        revoked_by_username=release.revoker.username if release.revoker else None,
+        revoked_at=release.revoked_at,
+        revoke_reason=release.revoke_reason,
+        created_at=release.created_at,
+        updated_at=release.updated_at,
     )

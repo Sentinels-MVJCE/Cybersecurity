@@ -79,6 +79,30 @@ def verify_master_private_key(priv_bytes: bytes, expected_check_hmac: str) -> bo
     return hmac.compare_digest(actual, expected_check_hmac)
 
 
+def verify_master_private_and_public_key(
+    priv_bytes: bytes | bytearray,
+    *,
+    expected_public_key_b64: str,
+    expected_check_hmac: str,
+) -> bool:
+    """Verify reconstructed X25519 private key by deriving its public key AND checking HMAC."""
+    raw = bytes(priv_bytes)
+    if len(raw) != 32:
+        return False
+    try:
+        priv = X25519PrivateKey.from_private_bytes(raw)
+        derived_pub = priv.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+        expected_pub = _b64d(expected_public_key_b64)
+        pub_ok = hmac.compare_digest(derived_pub, expected_pub)
+        hmac_ok = verify_master_private_key(raw, expected_check_hmac)
+        return pub_ok and hmac_ok
+    except Exception:
+        return False
+
+
 def _derive_kek(shared_secret: bytes) -> bytes:
     return HKDF(
         algorithm=hashes.SHA256(),
@@ -278,3 +302,67 @@ def seal_phase3b_package_bytes(
         _wipe_bytearray(kek_buf)
         _wipe_bytearray(shared_buf)
         _wipe_bytearray(plaintext_buffer)
+
+
+def unwrap_and_decrypt_phase3b_package(
+    *,
+    master_private_bytes: bytes | bytearray,
+    wrapped_key_block: dict[str, object],
+    payload_nonce: bytes,
+    ciphertext: bytes,
+    centre_id: str,
+    session_id: str,
+    assignment_id: str,
+    paper_id: str,
+    paper_batch_id: str,
+    package_id: str,
+    package_version: int,
+    format_version: str,
+) -> bytearray:
+    """Unwrap DEK via X25519+HKDF and decrypt Phase 3B payload in memory using strict AAD binding."""
+    shared_buf: bytearray | None = None
+    kek_buf: bytearray | None = None
+    dek_buf: bytearray | None = None
+    try:
+        aad_context = build_phase3b_aad_context(
+            centre_id=centre_id,
+            session_id=session_id,
+            assignment_id=assignment_id,
+            paper_id=paper_id,
+            paper_batch_id=paper_batch_id,
+            package_id=package_id,
+            package_version=package_version,
+            format_version=format_version,
+        )
+        if wrapped_key_block.get("aad_context") != aad_context:
+            raise EnvelopeDecryptionError("Wrapped-key AAD context mismatch")
+
+        master_priv = X25519PrivateKey.from_private_bytes(bytes(master_private_bytes))
+        ephemeral_pub = X25519PublicKey.from_public_bytes(
+            _b64d(str(wrapped_key_block["ephemeral_pub_b64"]))
+        )
+        shared_buf = bytearray(master_priv.exchange(ephemeral_pub))
+        kek_buf = bytearray(_derive_kek(bytes(shared_buf)))
+        wrap_aad = serialize_phase3b_aad(aad_context, purpose="dek_wrap")
+        dek_buf = bytearray(
+            AESGCM(bytes(kek_buf)).decrypt(
+                _b64d(str(wrapped_key_block["wrap_nonce_b64"])),
+                _b64d(str(wrapped_key_block["wrapped_dek_b64"])),
+                wrap_aad,
+            )
+        )
+        payload_aad = serialize_phase3b_aad(aad_context, purpose="paper_payload")
+        plaintext = AESGCM(bytes(dek_buf)).decrypt(
+            payload_nonce,
+            ciphertext,
+            payload_aad,
+        )
+        return bytearray(plaintext)
+    except (InvalidTag, ValueError, KeyError, TypeError) as exc:
+        raise EnvelopeDecryptionError(
+            "Failed to unwrap DEK or decrypt AAD-bound SEP3B package"
+        ) from exc
+    finally:
+        _wipe_bytearray(shared_buf)
+        _wipe_bytearray(kek_buf)
+        _wipe_bytearray(dek_buf)

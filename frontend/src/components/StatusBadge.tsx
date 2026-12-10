@@ -3,6 +3,7 @@ import type {
   PackageStatus,
   QuestionStatus,
   ReadinessStatus,
+  ReleaseStatus,
 } from "../api/types";
 
 export function StatusBadge({ status }: { status: QuestionStatus }) {
@@ -63,4 +64,19 @@ export function IntegrityBadge({ valid }: { valid: boolean }) {
       {valid ? "VERIFIED" : "TAMPERED"}
     </span>
   );
+}
+
+export function ReleaseStatusBadge({ status }: { status: ReleaseStatus }) {
+  const cls =
+    status === "DECRYPTED" || status === "AUTHORIZED"
+      ? "badge badge-approved"
+      : status === "FAILED" ||
+          status === "REVOKED" ||
+          status === "INTERRUPTED" ||
+          status === "EXPIRED"
+        ? "badge badge-rejected"
+        : status === "VERIFYING" || status === "PENDING"
+          ? "badge badge-pending"
+          : "badge badge-neutral";
+  return <span className={cls}>{status}</span>;
 }

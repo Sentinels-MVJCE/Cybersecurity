@@ -483,6 +483,14 @@ def _generate_package_locked(
                 package_id=superseded_old.id,
                 reason=f"Package v{superseded_old.version} superseded by v{next_version}: {regenerate_reason}",
             )
+            from app.services.release_service import abort_releases_for_revocation
+
+            abort_releases_for_revocation(
+                db,
+                package_id=superseded_old.id,
+                actor=actor,
+                reason=f"Package v{superseded_old.version} superseded by v{next_version}: {regenerate_reason}",
+            )
             record_audit_event(
                 db,
                 event_type="PACKAGE_SUPERSEDED",
@@ -804,6 +812,15 @@ def revoke_package(
         db,
         assignment_id=pkg.assignment_id,
         package_id=pkg.id,
+        reason=f"Package v{pkg.version} revoked: {pkg.revoke_reason}",
+    )
+
+    from app.services.release_service import abort_releases_for_revocation
+
+    abort_releases_for_revocation(
+        db,
+        package_id=pkg.id,
+        actor=actor,
         reason=f"Package v{pkg.version} revoked: {pkg.revoke_reason}",
     )
 

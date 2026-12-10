@@ -135,6 +135,30 @@ class ReadinessStatus(str, enum.Enum):
     NOT_READY = "NOT_READY"
 
 
+class AuthCodeStatus(str, enum.Enum):
+    ACTIVE = "ACTIVE"
+    USED = "USED"
+    REVOKED = "REVOKED"
+    EXPIRED = "EXPIRED"
+
+
+class ReleaseStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    VERIFYING = "VERIFYING"
+    AUTHORIZED = "AUTHORIZED"
+    DECRYPTED = "DECRYPTED"
+    FAILED = "FAILED"
+    INTERRUPTED = "INTERRUPTED"
+    REVOKED = "REVOKED"
+    EXPIRED = "EXPIRED"
+
+
+class AttemptScopeType(str, enum.Enum):
+    ASSIGNMENT = "ASSIGNMENT"
+    USER = "USER"
+    CLIENT_IP = "CLIENT_IP"
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -973,3 +997,189 @@ class PackageReadinessCheck(Base):
     package: Mapped["ExamPackage | None"] = relationship()
     verification: Mapped["PackageVerification | None"] = relationship()
     checker: Mapped["User"] = relationship(foreign_keys=[checked_by])
+
+
+class CentreAuthCode(Base):
+    __tablename__ = "centre_auth_codes"
+    __table_args__ = (
+        Index(
+            "ix_uq_active_auth_code_assignment",
+            "assignment_id",
+            unique=True,
+            sqlite_where=text("status = 'ACTIVE'"),
+            postgresql_where=text("status = 'ACTIVE'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    centre_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_centres.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    exam_session_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_sessions.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    assignment_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("centre_exam_assignments.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    package_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_packages.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    package_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    format_version: Mapped[str] = mapped_column(String(16), default="V1", nullable=False)
+    verifier_hmac: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    status: Mapped[AuthCodeStatus] = mapped_column(
+        SAEnum(AuthCodeStatus, name="auth_code_status"),
+        default=AuthCodeStatus.ACTIVE,
+        nullable=False,
+        index=True,
+    )
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    created_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    used_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    used_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    revoked_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    revoke_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    centre: Mapped["ExamCentre"] = relationship()
+    exam_session: Mapped["ExamSession"] = relationship()
+    assignment: Mapped["CentreExamAssignment"] = relationship()
+    package: Mapped["ExamPackage"] = relationship()
+    creator: Mapped["User"] = relationship(foreign_keys=[created_by])
+    user_used_by: Mapped["User | None"] = relationship(foreign_keys=[used_by])
+    revoker: Mapped["User | None"] = relationship(foreign_keys=[revoked_by])
+
+
+class AssignmentRelease(Base):
+    __tablename__ = "assignment_releases"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    assignment_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("centre_exam_assignments.id", ondelete="RESTRICT"),
+        unique=True,
+        nullable=False,
+        index=True,
+    )
+    centre_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_centres.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    exam_session_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_sessions.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    package_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("exam_packages.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    auth_code_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("centre_auth_codes.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[ReleaseStatus] = mapped_column(
+        SAEnum(ReleaseStatus, name="release_status"),
+        default=ReleaseStatus.PENDING,
+        nullable=False,
+        index=True,
+    )
+    required_threshold: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    initiated_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    initiated_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    code_verified_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    authorized_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    decrypted_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    verification_checks_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    revocation_check_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    revoked_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    revoke_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+    assignment: Mapped["CentreExamAssignment"] = relationship()
+    centre: Mapped["ExamCentre"] = relationship()
+    exam_session: Mapped["ExamSession"] = relationship()
+    package: Mapped["ExamPackage | None"] = relationship()
+    auth_code: Mapped["CentreAuthCode | None"] = relationship()
+    initiator: Mapped["User | None"] = relationship(foreign_keys=[initiated_by])
+    revoker: Mapped["User | None"] = relationship(foreign_keys=[revoked_by])
+    approvals: Mapped[list["ReleaseCustodianApproval"]] = relationship(
+        back_populates="release",
+        order_by="ReleaseCustodianApproval.approved_at.asc()",
+        cascade="all, delete-orphan",
+    )
+
+
+class ReleaseCustodianApproval(Base):
+    __tablename__ = "release_custodian_approvals"
+    __table_args__ = (
+        UniqueConstraint("release_id", "custodian_id", name="uq_release_custodian_approval"),
+        UniqueConstraint("release_id", "share_index", name="uq_release_share_index"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    release_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("assignment_releases.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    custodian_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("key_custodians.id", ondelete="RESTRICT"), nullable=False
+    )
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    share_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    approved_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    release: Mapped["AssignmentRelease"] = relationship(back_populates="approvals")
+    custodian: Mapped["KeyCustodian"] = relationship()
+    user: Mapped["User"] = relationship()
+
+
+class AuthAttemptCounter(Base):
+    __tablename__ = "auth_attempt_counters"
+    __table_args__ = (
+        UniqueConstraint("scope_type", "scope_key", name="uq_auth_attempt_scope"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    scope_type: Mapped[AttemptScopeType] = mapped_column(
+        SAEnum(AttemptScopeType, name="attempt_scope_type"), nullable=False, index=True
+    )
+    scope_key: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    first_attempt_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    last_attempt_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    backoff_until: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    locked_until: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)

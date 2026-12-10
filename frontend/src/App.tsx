@@ -19,6 +19,7 @@ import { PaperDetailsPage } from "./pages/PaperDetailsPage";
 import { PaperGeneratorPage } from "./pages/PaperGeneratorPage";
 import { QuestionBankPage } from "./pages/QuestionBankPage";
 import { QuestionSubmissionPage } from "./pages/QuestionSubmissionPage";
+import { SecureReleasePage } from "./pages/SecureReleasePage";
 import { SetterDashboardPage } from "./pages/SetterDashboardPage";
 
 function RootRedirect() {
@@ -69,6 +70,7 @@ export function AppRoutes() {
           />
           <Route path="/admin/packages" element={<PackagesListPage />} />
           <Route path="/admin/packages/:packagePublicId" element={<PackageDetailPage />} />
+          <Route path="/admin/secure-release" element={<SecureReleasePage />} />
           <Route path="/admin/release" element={<CentresReleasePage />} />
           <Route path="/admin/audit" element={<AuditLogsPage />} />
         </Route>

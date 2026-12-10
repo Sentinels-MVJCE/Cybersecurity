@@ -17,6 +17,7 @@ if str(BACKEND_DIR) not in sys.path:
 from app.core.config import SeedSettings, get_settings
 from app.core.db import get_session_factory, reset_db_globals
 from app.security.signing import generate_ed25519_keypair
+from app.services.release_memory import wipe_all_in_memory_release_state
 from scripts.seed import seed_database
 
 
@@ -53,6 +54,17 @@ def test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         "PACKAGE_READINESS_MAX_AGE_SECONDS": "86400",
         "PACKAGE_SIGNING_KEY_ID": "test-ed25519-key-v1",
         "PACKAGE_SIGNING_PRIVATE_KEY_B64": generate_ed25519_keypair()[0],
+        "APP_DEPLOYMENT_MODE": "CENTRAL_ONLINE",
+        "CENTRE_AUTH_HMAC_KEY": "test-centre-auth-hmac-secret-key-32bytes",
+        "CENTRE_AUTH_CODE_TTL_SECONDS": "86400",
+        "AUTH_MAX_ATTEMPTS": "4",
+        "AUTH_LOCKOUT_SECONDS": "300",
+        "AUTH_BACKOFF_BASE_SECONDS": "0",
+        "RELEASE_SHARE_SESSION_TTL_SECONDS": "900",
+        "RELEASE_HANDLE_TTL_SECONDS": "3600",
+        "RELEASE_CLOCK_DRIFT_SECONDS": "30",
+        "OFFLINE_ALLOW_UNCHECKED_REVOCATION": "true",
+        "REQUIRE_SEPARATE_RELEASE_INITIATOR": "false",
     }
     for key, val in env_vars.items():
         monkeypatch.setenv(key, val)
@@ -67,6 +79,7 @@ def test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
 
     yield env_vars
 
+    wipe_all_in_memory_release_state()
     reset_db_globals()
     get_settings.cache_clear()
 

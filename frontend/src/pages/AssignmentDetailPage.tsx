@@ -170,6 +170,14 @@ export function AssignmentDetailPage() {
           </p>
         </div>
         <div className="actions-row">
+          {assignment && (
+            <Link
+              to={`/admin/secure-release?assignment=${encodeURIComponent(assignment.public_id)}`}
+              className="btn btn-primary"
+            >
+              Secure Release
+            </Link>
+          )}
           <Link to="/admin/packages" className="btn btn-primary">
             Encrypted Packages
           </Link>

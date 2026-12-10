@@ -404,6 +404,14 @@ def deactivate_centre(
                 assignment_id=assignment.id,
                 reason=f"Assignment revoked during deactivation of centre {centre.centre_code}",
             )
+            from app.services.release_service import abort_releases_for_revocation
+
+            abort_releases_for_revocation(
+                db,
+                assignment_id=assignment.id,
+                actor=actor,
+                reason=f"Assignment revoked during deactivation of centre {centre.centre_code}",
+            )
             record_audit_event(
                 db,
                 event_type="ASSIGNMENT_REVOKED",

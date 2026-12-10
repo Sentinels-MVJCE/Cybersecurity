@@ -697,3 +697,88 @@ export interface PaginatedExamPackages {
   page_size: number;
   total_pages: number;
 }
+
+export type AuthCodeStatus = "ACTIVE" | "USED" | "REVOKED" | "EXPIRED";
+
+export type ReleaseStatus =
+  | "PENDING"
+  | "VERIFYING"
+  | "AUTHORIZED"
+  | "DECRYPTED"
+  | "FAILED"
+  | "INTERRUPTED"
+  | "REVOKED"
+  | "EXPIRED";
+
+export interface CentreAuthCode {
+  public_id: string;
+  assignment_public_id: string;
+  centre_public_id: string;
+  centre_code: string;
+  session_public_id: string;
+  session_title: string;
+  package_public_id: string;
+  package_version: number;
+  format_version: string;
+  status: AuthCodeStatus;
+  expires_at: string;
+  created_by_username: string;
+  created_at: string;
+  used_at: string | null;
+  used_by_username: string | null;
+  revoked_at: string | null;
+  revoked_by_username: string | null;
+  revoke_reason: string | null;
+}
+
+export interface CentreAuthCodeProvisionResponse {
+  auth_code_record: CentreAuthCode;
+  raw_authorization_code: string;
+  one_time_notice: string;
+}
+
+export interface CustodianApprovalSlot {
+  custodian_username: string;
+  share_index: number;
+  approved_at: string;
+}
+
+export interface AssignmentRelease {
+  public_id: string;
+  assignment_public_id: string;
+  centre_public_id: string;
+  centre_code: string;
+  centre_name: string;
+  session_public_id: string;
+  session_title: string;
+  start_utc: string;
+  end_utc: string;
+  timezone: string;
+  package_public_id: string | null;
+  package_version: number | null;
+  package_status: string | null;
+  status: ReleaseStatus;
+  required_threshold: number;
+  approvals_collected: number;
+  in_memory_shares_present: number;
+  in_memory_plaintext_active: boolean;
+  approvals: CustodianApprovalSlot[];
+  current_user_is_custodian: boolean;
+  current_user_has_approved: boolean;
+  initiated_by_username: string | null;
+  initiated_at: string | null;
+  code_verified_at: string | null;
+  verified_at: string | null;
+  authorized_at: string | null;
+  decrypted_at: string | null;
+  expires_at: string | null;
+  revocation_check_status: string | null;
+  deployment_mode: string;
+  verification_checks: VerificationCheckItem[];
+  failure_reason: string | null;
+  revoked_by_username: string | null;
+  revoked_at: string | null;
+  revoke_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}

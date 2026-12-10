@@ -811,6 +811,14 @@ def transition_assignment_status(
             assignment_id=assignment.id,
             reason=f"Assignment transitioned to {target_status.value}",
         )
+        from app.services.release_service import abort_releases_for_revocation
+
+        abort_releases_for_revocation(
+            db,
+            assignment_id=assignment.id,
+            actor=actor,
+            reason=f"Assignment transitioned to {target_status.value}",
+        )
 
     db.add(
         AssignmentStatusHistory(

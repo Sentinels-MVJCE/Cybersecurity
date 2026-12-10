@@ -1,9 +1,14 @@
 """SQLAlchemy ORM models and enums."""
 
 from app.models.entities import (
+    AssignmentRelease,
     AssignmentStatus,
     AssignmentStatusHistory,
+    AttemptScopeType,
     AuditLog,
+    AuthAttemptCounter,
+    AuthCodeStatus,
+    CentreAuthCode,
     CentreExamAssignment,
     Difficulty,
     DistributionStatus,
@@ -30,6 +35,8 @@ from app.models.entities import (
     Question,
     QuestionStatus,
     ReadinessStatus,
+    ReleaseCustodianApproval,
+    ReleaseStatus,
     SigningKey,
     Topic,
     User,
@@ -39,9 +46,14 @@ from app.models.entities import (
 )
 
 __all__ = [
+    "AssignmentRelease",
     "AssignmentStatus",
     "AssignmentStatusHistory",
+    "AttemptScopeType",
     "AuditLog",
+    "AuthAttemptCounter",
+    "AuthCodeStatus",
+    "CentreAuthCode",
     "CentreExamAssignment",
     "Difficulty",
     "DistributionStatus",
@@ -68,6 +80,8 @@ __all__ = [
     "Question",
     "QuestionStatus",
     "ReadinessStatus",
+    "ReleaseCustodianApproval",
+    "ReleaseStatus",
     "SigningKey",
     "Topic",
     "User",
