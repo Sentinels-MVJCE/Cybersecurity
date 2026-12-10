@@ -8,6 +8,7 @@ from datetime import date, datetime, timezone
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     Enum as SAEnum,
@@ -73,6 +74,14 @@ class QuestionStatus(str, enum.Enum):
     REJECTED = "REJECTED"
     LOCKED = "LOCKED"
     LEAKED = "LEAKED"
+
+
+class QuestionSecurityStatus(str, enum.Enum):
+    ACTIVE = "ACTIVE"
+    SUSPECTED = "SUSPECTED"
+    QUARANTINED = "QUARANTINED"
+    PERMANENTLY_BLOCKED = "PERMANENTLY_BLOCKED"
+    REPLACED = "REPLACED"
 
 
 class ExamSessionStatus(str, enum.Enum):
@@ -286,6 +295,12 @@ class Topic(Base):
 
 class Question(Base):
     __tablename__ = "questions"
+    __table_args__ = (
+        CheckConstraint(
+            "security_status IN ('ACTIVE','SUSPECTED','QUARANTINED','PERMANENTLY_BLOCKED','REPLACED')",
+            name="ck_questions_security_status",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     public_id: Mapped[str] = mapped_column(
@@ -325,6 +340,41 @@ class Question(Base):
     replaces_question_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("questions.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    security_status: Mapped[QuestionSecurityStatus] = mapped_column(
+        SAEnum(
+            QuestionSecurityStatus,
+            name="question_security_status",
+            native_enum=False,
+        ),
+        default=QuestionSecurityStatus.ACTIVE,
+        server_default="ACTIVE",
+        nullable=False,
+        index=True,
+    )
+    quarantined_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    quarantined_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    quarantine_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    permanently_blocked_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime(), nullable=True
+    )
+    permanently_blocked_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    permanently_blocked_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    duplicate_flag_status: Mapped[str] = mapped_column(
+        String(32), default="NONE", server_default="NONE", nullable=False, index=True
+    )
+    duplicate_flag_details_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    duplicate_flag_cleared_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    duplicate_flag_cleared_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime(), nullable=True
+    )
+    duplicate_flag_clear_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    replacement_approval_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     author_user_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -359,6 +409,15 @@ class Question(Base):
     replaces_question: Mapped["Question | None"] = relationship(
         remote_side=[id],
         foreign_keys=[replaces_question_id],
+    )
+    quarantiner: Mapped["User | None"] = relationship(
+        foreign_keys=[quarantined_by],
+    )
+    permanently_blocker: Mapped["User | None"] = relationship(
+        foreign_keys=[permanently_blocked_by],
+    )
+    duplicate_clearer: Mapped["User | None"] = relationship(
+        foreign_keys=[duplicate_flag_cleared_by],
     )
 
 
@@ -2265,3 +2324,81 @@ class InvestigationRateCounter(Base):
     window_started_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utc_now, nullable=False
     )
+
+
+class CompromisedQuestionHistory(Base):
+    """Append-only forensic state transition ledger for compromised questions (zero question text)."""
+
+    __tablename__ = "compromised_question_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    question_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("questions.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    previous_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    new_status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    actor_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    actor_username: Mapped[str] = mapped_column(String(64), nullable=False)
+    investigation_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("leak_investigation_cases.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    paper_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("papers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False, index=True
+    )
+
+    question: Mapped["Question"] = relationship()
+    actor: Mapped["User | None"] = relationship()
+    investigation: Mapped["LeakInvestigationCase | None"] = relationship()
+    paper: Mapped["Paper | None"] = relationship()
+
+
+class CompromisedQuestionAffectedPaper(Base):
+    """Snapshot link between a confirmed compromised question and each affected exam paper."""
+
+    __tablename__ = "compromised_question_affected_papers"
+    __table_args__ = (
+        UniqueConstraint("question_id", "paper_id", name="uq_compromised_q_affected_paper"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    question_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("questions.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    investigation_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("leak_investigation_cases.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    paper_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("papers.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    question_version_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    paper_state_snapshot: Mapped[str] = mapped_column(String(40), nullable=False)
+    package_revoked_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    identified_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    identified_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    question: Mapped["Question"] = relationship()
+    investigation: Mapped["LeakInvestigationCase | None"] = relationship()
+    paper: Mapped["Paper"] = relationship()
+    identifier: Mapped["User | None"] = relationship()

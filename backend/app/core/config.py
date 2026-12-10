@@ -101,6 +101,7 @@ class Settings:
     evidence_max_bytes: int = 10 * 1024 * 1024
     investigation_max_per_window: int = 20
     investigation_window_seconds: int = 300
+    suspected_policy: str = "EXCLUDE"
 
 
 @dataclass(frozen=True)
@@ -265,6 +266,9 @@ def get_settings() -> Settings:
     investigation_window_seconds = max(
         10, int(os.getenv("INVESTIGATION_WINDOW_SECONDS", "300"))
     )
+    suspected_policy = os.getenv("SUSPECTED_POLICY", "EXCLUDE").strip().upper()
+    if suspected_policy not in {"EXCLUDE", "ALLOW"}:
+        raise RuntimeError("SUSPECTED_POLICY must be EXCLUDE or ALLOW")
 
     return Settings(
         database_url=database_url,
@@ -323,6 +327,7 @@ def get_settings() -> Settings:
         evidence_max_bytes=evidence_max_bytes,
         investigation_max_per_window=investigation_max_per_window,
         investigation_window_seconds=investigation_window_seconds,
+        suspected_policy=suspected_policy,
     )
 
 
