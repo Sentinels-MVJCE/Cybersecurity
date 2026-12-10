@@ -10,14 +10,19 @@ from fastapi import HTTPException, status
 from app.models import (
     CentreExamAssignment,
     ExamCentre,
+    ExamPackage,
     ExamSession,
     GenerationConfig,
     Job,
     KeyReleaseSession,
+    PackageDownload,
+    PackageReadinessCheck,
+    PackageVerification,
     Paper,
     PaperBatch,
     PaperDistribution,
     Question,
+    SigningKey,
     User,
 )
 from app.schemas.assignments import (
@@ -31,6 +36,16 @@ from app.schemas.assignments import (
     ExamSessionWithAssignmentsOut,
 )
 from app.schemas.centres import ExamCentreDetailOut, ExamCentreOut
+from app.schemas.packages import (
+    ExamPackageDetailOut,
+    ExamPackageSummaryOut,
+    PackageDownloadOut,
+    PackageReadinessOut,
+    PackageVerificationOut,
+    ReadinessCheckItemOut,
+    SigningKeyOut,
+    VerificationCheckItemOut,
+)
 from app.schemas.batch import (
     AbilityFairnessOut,
     BatchPaperQuestionOut,
@@ -255,6 +270,153 @@ def to_exam_session_with_assignments_out(
             to_assignment_detail_out(a, assignment_count=count)
             for a in session_obj.assignments
         ],
+    )
+
+
+def to_signing_key_out(key: SigningKey) -> SigningKeyOut:
+    return SigningKeyOut(
+        key_id=key.key_id,
+        algorithm=key.algorithm,
+        public_key_b64=key.public_key_b64,
+        public_key_sha256=key.public_key_sha256,
+        is_active=key.is_active,
+        created_at=key.created_at,
+        retired_at=key.retired_at,
+    )
+
+
+def to_package_download_out(dl: PackageDownload) -> PackageDownloadOut:
+    pct = (
+        round((dl.bytes_downloaded / dl.total_bytes) * 100.0, 2)
+        if dl.total_bytes > 0
+        else 100.0
+    )
+    return PackageDownloadOut(
+        public_id=dl.public_id,
+        package_public_id=dl.package.public_id,
+        centre_code=dl.centre.centre_code,
+        centre_name=dl.centre.name,
+        status=dl.status,
+        etag=dl.etag,
+        total_bytes=dl.total_bytes,
+        bytes_downloaded=dl.bytes_downloaded,
+        chunk_size=dl.chunk_size,
+        total_chunks=dl.total_chunks,
+        verified_chunks=dl.verified_chunks,
+        progress_percent=pct,
+        centre_storage_path=dl.centre_storage_path,
+        error_detail=dl.error_detail,
+        started_by_username=dl.starter.username,
+        started_at=dl.started_at,
+        completed_at=dl.completed_at,
+        updated_at=dl.updated_at,
+    )
+
+
+def to_package_verification_out(ver: PackageVerification) -> PackageVerificationOut:
+    checks = [VerificationCheckItemOut(**c) for c in json.loads(ver.checks_json)]
+    return PackageVerificationOut(
+        public_id=ver.public_id,
+        package_public_id=ver.package.public_id,
+        mode=ver.mode,
+        overall_status=ver.overall_status,
+        failure_reason=ver.failure_reason,
+        checks=checks,
+        verified_by_username=ver.verifier.username,
+        verified_at=ver.verified_at,
+    )
+
+
+def to_package_readiness_out(rc: PackageReadinessCheck) -> PackageReadinessOut:
+    checks = [ReadinessCheckItemOut(**c) for c in json.loads(rc.checks_json)]
+    return PackageReadinessOut(
+        public_id=rc.public_id,
+        assignment_public_id=rc.assignment.public_id,
+        package_public_id=rc.package.public_id if rc.package else None,
+        package_version=rc.package.version if rc.package else None,
+        status=rc.status,
+        is_valid=rc.is_valid,
+        invalidation_reason=rc.invalidation_reason,
+        checks=checks,
+        checked_by_username=rc.checker.username,
+        checked_at=rc.checked_at,
+    )
+
+
+def to_package_summary_out(
+    pkg: ExamPackage,
+    *,
+    reused_existing: bool = False,
+    latest_readiness: PackageReadinessCheck | None = None,
+) -> ExamPackageSummaryOut:
+    latest_dl = pkg.downloads[0] if pkg.downloads else None
+    latest_ver = pkg.verifications[0] if pkg.verifications else None
+    return ExamPackageSummaryOut(
+        public_id=pkg.public_id,
+        assignment_public_id=pkg.assignment.public_id,
+        centre_public_id=pkg.centre.public_id,
+        centre_code=pkg.centre.centre_code,
+        centre_name=pkg.centre.name,
+        session_public_id=pkg.exam_session.public_id,
+        session_title=pkg.exam_session.title,
+        exam_date=pkg.exam_session.exam_date.isoformat(),
+        paper_public_id=pkg.paper.public_id,
+        paper_index=pkg.paper.paper_index,
+        batch_public_id=pkg.batch.public_id,
+        version=pkg.version,
+        is_current=pkg.is_current,
+        status=pkg.status,
+        format_version=pkg.format_version,
+        size_bytes=pkg.size_bytes,
+        chunk_size=pkg.chunk_size,
+        file_sha256_prefix=pkg.file_sha256[:16] if pkg.file_sha256 else None,
+        content_sha256_prefix=pkg.content_sha256[:16] if pkg.content_sha256 else None,
+        manifest_sha256_prefix=pkg.manifest_sha256[:16] if pkg.manifest_sha256 else None,
+        signing_key_id=pkg.signing_key_id,
+        recipient_key_ref=pkg.recipient_key_ref,
+        latest_download_status=latest_dl.status if latest_dl else None,
+        latest_verification_status=latest_ver.overall_status if latest_ver else None,
+        latest_readiness_status=latest_readiness.status if latest_readiness else None,
+        latest_readiness_valid=latest_readiness.is_valid if latest_readiness else None,
+        revoke_reason=pkg.revoke_reason,
+        revoked_by_username=pkg.revoker.username if pkg.revoker else None,
+        revoked_at=pkg.revoked_at,
+        created_by_username=pkg.creator.username,
+        created_at=pkg.created_at,
+        updated_at=pkg.updated_at,
+        reused_existing=reused_existing,
+    )
+
+
+def to_package_detail_out(
+    pkg: ExamPackage,
+    *,
+    reused_existing: bool = False,
+    latest_readiness: PackageReadinessCheck | None = None,
+) -> ExamPackageDetailOut:
+    base = to_package_summary_out(
+        pkg, reused_existing=reused_existing, latest_readiness=latest_readiness
+    )
+    latest_dl = pkg.downloads[0] if pkg.downloads else None
+    latest_ver = pkg.verifications[0] if pkg.verifications else None
+    return ExamPackageDetailOut(
+        **base.model_dump(),
+        file_sha256=pkg.file_sha256,
+        content_sha256=pkg.content_sha256,
+        manifest_sha256=pkg.manifest_sha256,
+        manifest_json=pkg.manifest_json,
+        wrapped_key_ref=pkg.wrapped_key_ref,
+        source_paper_content_hash=pkg.source_paper_content_hash,
+        source_manifest_hash=pkg.source_manifest_hash,
+        central_storage_path=pkg.central_storage_path,
+        error_detail=pkg.error_detail,
+        latest_download=to_package_download_out(latest_dl) if latest_dl else None,
+        latest_verification=(
+            to_package_verification_out(latest_ver) if latest_ver else None
+        ),
+        latest_readiness=(
+            to_package_readiness_out(latest_readiness) if latest_readiness else None
+        ),
     )
 
 
@@ -533,130 +695,5 @@ def to_batch_paper_detail_out(paper: Paper) -> BatchPaperDetailOut:
                 question=to_question_out(pq.question),
             )
             for pq in ordered_items
-        ],
-    )
-
-
-def to_eligible_batch_out(batch: PaperBatch) -> EligibleBatchOut:
-    return EligibleBatchOut(
-        public_id=batch.public_id,
-        config_public_id=batch.config.public_id,
-        config_name=batch.config.name,
-        config_version=batch.config.version,
-        seed=batch.seed,
-        num_papers=batch.num_papers,
-        questions_per_paper=batch.questions_per_paper,
-        job_status=batch.job.status.value if batch.job else "UNKNOWN",
-        creator_username=batch.creator.username,
-        created_at=batch.created_at,
-    )
-
-
-def to_eligible_batch_paper_out(paper: Paper) -> EligibleBatchPaperOut:
-    return EligibleBatchPaperOut(
-        public_id=paper.public_id,
-        paper_index=paper.paper_index,
-        manifest_content_hash=paper.manifest_content_hash or paper.fingerprint_sha256,
-        paper_content_hash=paper.paper_content_hash or paper.fingerprint_sha256,
-        is_encrypted=paper.is_encrypted,
-        created_at=paper.created_at,
-    )
-
-
-def to_exam_session_summary_out(
-    session_obj: ExamSession, assignment_count: int | None = None
-) -> ExamSessionSummaryOut:
-    count = (
-        assignment_count
-        if assignment_count is not None
-        else len(session_obj.assignments)
-    )
-    return ExamSessionSummaryOut(
-        public_id=session_obj.public_id,
-        title=session_obj.title,
-        exam_date=session_obj.exam_date,
-        start_utc=session_obj.start_utc,
-        end_utc=session_obj.end_utc,
-        timezone=session_obj.timezone,
-        duration_minutes=session_obj.duration_minutes,
-        assignment_count=count,
-        created_by_username=session_obj.creator.username,
-        created_at=session_obj.created_at,
-        updated_at=session_obj.updated_at,
-    )
-
-
-def to_assignment_summary_out(
-    assignment: CentreExamAssignment, assignment_count: int = 1
-) -> AssignmentSummaryOut:
-    centre = assignment.centre
-    return AssignmentSummaryOut(
-        public_id=assignment.public_id,
-        status=assignment.status,
-        exam_session=to_exam_session_summary_out(
-            assignment.exam_session, assignment_count=assignment_count
-        ),
-        centre=AssignmentCentreRefOut(
-            public_id=centre.public_id,
-            centre_code=centre.centre_code,
-            name=centre.name,
-            city=centre.city,
-            state=centre.state,
-            country=centre.country,
-            is_active=centre.is_active,
-        ),
-        batch_public_id=assignment.batch.public_id,
-        paper_public_id=assignment.paper.public_id,
-        paper_index=assignment.paper.paper_index,
-        paper_content_hash_snapshot=assignment.paper_content_hash_snapshot,
-        manifest_hash_snapshot=assignment.manifest_hash_snapshot,
-        release_policy=(
-            json.loads(assignment.release_policy_json)
-            if assignment.release_policy_json
-            else None
-        ),
-        created_by_username=assignment.creator.username,
-        updated_by_username=(
-            assignment.updater.username if assignment.updater else None
-        ),
-        revoked_by_username=(
-            assignment.revoker.username if assignment.revoker else None
-        ),
-        revoked_at=assignment.revoked_at,
-        revoke_reason=assignment.revoke_reason,
-        created_at=assignment.created_at,
-        updated_at=assignment.updated_at,
-    )
-
-
-def to_assignment_detail_out(
-    assignment: CentreExamAssignment, assignment_count: int = 1
-) -> AssignmentDetailOut:
-    base = to_assignment_summary_out(assignment, assignment_count=assignment_count)
-    ordered_history = sorted(assignment.history, key=lambda h: h.id)
-    return AssignmentDetailOut(
-        **base.model_dump(),
-        history=[
-            AssignmentStatusHistoryOut(
-                from_status=h.from_status,
-                to_status=h.to_status,
-                actor_username=h.actor_username,
-                reason=h.reason,
-                changed_at=h.changed_at,
-            )
-            for h in ordered_history
-        ],
-    )
-
-
-def to_exam_session_with_assignments_out(
-    session_obj: ExamSession,
-) -> ExamSessionWithAssignmentsOut:
-    count = len(session_obj.assignments)
-    return ExamSessionWithAssignmentsOut(
-        session=to_exam_session_summary_out(session_obj, assignment_count=count),
-        assignments=[
-            to_assignment_detail_out(a, assignment_count=count)
-            for a in session_obj.assignments
         ],
     )

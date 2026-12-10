@@ -103,6 +103,38 @@ class AssignmentStatus(str, enum.Enum):
     REVOKED = "REVOKED"
 
 
+class PackageStatus(str, enum.Enum):
+    GENERATING = "GENERATING"
+    GENERATED = "GENERATED"
+    ACTIVE = "ACTIVE"
+    FAILED = "FAILED"
+    SUPERSEDED = "SUPERSEDED"
+    REVOKED = "REVOKED"
+
+
+class PackageDownloadStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    IN_PROGRESS = "IN_PROGRESS"
+    INCOMPLETE = "INCOMPLETE"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+
+
+class VerificationMode(str, enum.Enum):
+    ONLINE = "ONLINE"
+    OFFLINE_CHECK = "OFFLINE_CHECK"
+
+
+class VerificationOutcome(str, enum.Enum):
+    PASS = "PASS"
+    FAIL = "FAIL"
+
+
+class ReadinessStatus(str, enum.Enum):
+    READY_FOR_OFFLINE_EXAM = "READY_FOR_OFFLINE_EXAM"
+    NOT_READY = "NOT_READY"
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -699,3 +731,245 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utc_now, nullable=False
     )
+
+
+class SigningKey(Base):
+    __tablename__ = "signing_keys"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    key_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    algorithm: Mapped[str] = mapped_column(String(32), default="Ed25519", nullable=False)
+    public_key_b64: Mapped[str] = mapped_column(String(128), nullable=False)
+    public_key_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    retired_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+
+class ExamPackage(Base):
+    __tablename__ = "exam_packages"
+    __table_args__ = (
+        UniqueConstraint("assignment_id", "version", name="uq_exam_package_assignment_version"),
+        Index(
+            "ix_uq_current_package_per_assignment",
+            "assignment_id",
+            unique=True,
+            sqlite_where=text("is_current = 1"),
+            postgresql_where=text("is_current = true"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    assignment_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("centre_exam_assignments.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    centre_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_centres.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    exam_session_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_sessions.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    paper_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("papers.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    batch_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("paper_batches.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_current: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    status: Mapped[PackageStatus] = mapped_column(
+        SAEnum(PackageStatus, name="package_status"),
+        default=PackageStatus.GENERATING,
+        nullable=False,
+        index=True,
+    )
+    format_version: Mapped[str] = mapped_column(String(16), default="1.0", nullable=False)
+    central_storage_path: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    ciphertext_size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    chunk_size: Mapped[int] = mapped_column(Integer, default=65536, nullable=False)
+    file_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    container_chunk_hashes_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ciphertext_chunk_hashes_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    content_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    manifest_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    manifest_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    manifest_signature_b64: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    signing_key_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("signing_keys.key_id", ondelete="RESTRICT"), nullable=True
+    )
+    recipient_key_ref: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    wrapped_key_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_paper_content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_manifest_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    error_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    revoke_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    revoked_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    superseded_by_package_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("exam_packages.id", ondelete="SET NULL"), nullable=True
+    )
+    created_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+    assignment: Mapped["CentreExamAssignment"] = relationship()
+    centre: Mapped["ExamCentre"] = relationship()
+    exam_session: Mapped["ExamSession"] = relationship()
+    paper: Mapped["Paper"] = relationship()
+    batch: Mapped["PaperBatch"] = relationship()
+    signing_key: Mapped["SigningKey | None"] = relationship()
+    creator: Mapped["User"] = relationship(foreign_keys=[created_by])
+    revoker: Mapped["User | None"] = relationship(foreign_keys=[revoked_by])
+    downloads: Mapped[list["PackageDownload"]] = relationship(
+        back_populates="package", order_by="PackageDownload.id.desc()"
+    )
+    verifications: Mapped[list["PackageVerification"]] = relationship(
+        back_populates="package", order_by="PackageVerification.id.desc()"
+    )
+
+
+class PackageDownload(Base):
+    __tablename__ = "package_downloads"
+    __table_args__ = (
+        Index(
+            "ix_uq_active_download_pkg_centre",
+            "package_id",
+            "centre_id",
+            unique=True,
+            sqlite_where=text("status IN ('PENDING', 'IN_PROGRESS', 'INCOMPLETE')"),
+            postgresql_where=text("status IN ('PENDING', 'IN_PROGRESS', 'INCOMPLETE')"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    package_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_packages.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    centre_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_centres.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    status: Mapped[PackageDownloadStatus] = mapped_column(
+        SAEnum(PackageDownloadStatus, name="package_download_status"),
+        default=PackageDownloadStatus.PENDING,
+        nullable=False,
+        index=True,
+    )
+    etag: Mapped[str] = mapped_column(String(64), nullable=False)
+    total_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    bytes_downloaded: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    chunk_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    total_chunks: Mapped[int] = mapped_column(Integer, nullable=False)
+    verified_chunks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    centre_storage_path: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    temp_storage_path: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    error_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    started_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+    package: Mapped["ExamPackage"] = relationship(back_populates="downloads")
+    centre: Mapped["ExamCentre"] = relationship()
+    starter: Mapped["User"] = relationship(foreign_keys=[started_by])
+
+
+class PackageVerification(Base):
+    __tablename__ = "package_verifications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    package_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_packages.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    mode: Mapped[VerificationMode] = mapped_column(
+        SAEnum(VerificationMode, name="verification_mode"),
+        default=VerificationMode.ONLINE,
+        nullable=False,
+    )
+    overall_status: Mapped[VerificationOutcome] = mapped_column(
+        SAEnum(VerificationOutcome, name="verification_outcome"),
+        nullable=False,
+        index=True,
+    )
+    checks_json: Mapped[str] = mapped_column(Text, nullable=False)
+    failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    target_path: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    verified_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    verified_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    package: Mapped["ExamPackage"] = relationship(back_populates="verifications")
+    verifier: Mapped["User"] = relationship(foreign_keys=[verified_by])
+
+
+class PackageReadinessCheck(Base):
+    __tablename__ = "package_readiness_checks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    assignment_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("centre_exam_assignments.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    package_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("exam_packages.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    verification_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("package_verifications.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    status: Mapped[ReadinessStatus] = mapped_column(
+        SAEnum(ReadinessStatus, name="readiness_status"),
+        nullable=False,
+        index=True,
+    )
+    is_valid: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    invalidation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    checks_json: Mapped[str] = mapped_column(Text, nullable=False)
+    checked_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    checked_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    assignment: Mapped["CentreExamAssignment"] = relationship()
+    package: Mapped["ExamPackage | None"] = relationship()
+    verification: Mapped["PackageVerification | None"] = relationship()
+    checker: Mapped["User"] = relationship(foreign_keys=[checked_by])

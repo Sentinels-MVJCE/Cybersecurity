@@ -16,6 +16,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.core.config import SeedSettings, get_settings
 from app.core.db import get_session_factory, reset_db_globals
+from app.security.signing import generate_ed25519_keypair
 from scripts.seed import seed_database
 
 
@@ -45,6 +46,13 @@ def test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         "SEED_SETTER1_PASSWORD": "test-setter1-password",
         "SEED_SETTER2_USERNAME": "setter2",
         "SEED_SETTER2_PASSWORD": "test-setter2-password",
+        "PACKAGE_CENTRAL_DIR": str((tmp_path / "central_packages").resolve()),
+        "PACKAGE_CENTRE_DIR": str((tmp_path / "centre_packages").resolve()),
+        "PACKAGE_CHUNK_SIZE_BYTES": "4096",
+        "PACKAGE_MAX_BYTES": str(10 * 1024 * 1024),
+        "PACKAGE_READINESS_MAX_AGE_SECONDS": "86400",
+        "PACKAGE_SIGNING_KEY_ID": "test-ed25519-key-v1",
+        "PACKAGE_SIGNING_PRIVATE_KEY_B64": generate_ed25519_keypair()[0],
     }
     for key, val in env_vars.items():
         monkeypatch.setenv(key, val)

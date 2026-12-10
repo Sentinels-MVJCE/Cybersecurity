@@ -4,13 +4,15 @@
 !.env.example
 .custodian_shares.json
 
-# Databases
+# Databases & Local Package Stores
 *.db
 *.db-journal
 *.db-wal
 *.db-shm
 *.sqlite
 *.sqlite3
+backend/storage/
+storage/
 
 # Python
 __pycache__/

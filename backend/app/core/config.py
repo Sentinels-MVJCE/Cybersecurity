@@ -53,6 +53,17 @@ class Settings:
     cookie_secure: bool
     cookie_samesite: str
     cors_origins: tuple[str, ...]
+    package_central_dir: str
+    package_centre_dir: str
+    package_chunk_size_bytes: int
+    package_max_bytes: int
+    package_readiness_max_age_seconds: int
+
+
+@dataclass(frozen=True)
+class SigningSettings:
+    key_id: str
+    private_key_b64: str
 
 
 @dataclass(frozen=True)
@@ -86,6 +97,23 @@ def get_settings() -> Settings:
     )
     cors_origins = tuple(o.strip() for o in raw_origins.split(",") if o.strip())
 
+    backend_root = Path(__file__).resolve().parents[2]
+    package_central_dir = os.getenv(
+        "PACKAGE_CENTRAL_DIR", str(backend_root / "storage" / "central")
+    ).strip()
+    package_centre_dir = os.getenv(
+        "PACKAGE_CENTRE_DIR", str(backend_root / "storage" / "centres")
+    ).strip()
+    package_chunk_size_bytes = int(os.getenv("PACKAGE_CHUNK_SIZE_BYTES", "65536"))
+    package_max_bytes = int(os.getenv("PACKAGE_MAX_BYTES", str(50 * 1024 * 1024)))
+    package_readiness_max_age_seconds = int(
+        os.getenv("PACKAGE_READINESS_MAX_AGE_SECONDS", "86400")
+    )
+    if package_chunk_size_bytes < 1024:
+        raise RuntimeError("PACKAGE_CHUNK_SIZE_BYTES must be >= 1024")
+    if package_max_bytes < package_chunk_size_bytes:
+        raise RuntimeError("PACKAGE_MAX_BYTES must be >= PACKAGE_CHUNK_SIZE_BYTES")
+
     return Settings(
         database_url=database_url,
         jwt_secret_key=jwt_secret_key,
@@ -95,7 +123,20 @@ def get_settings() -> Settings:
         cookie_secure=cookie_secure,
         cookie_samesite=cookie_samesite,
         cors_origins=cors_origins,
+        package_central_dir=package_central_dir,
+        package_centre_dir=package_centre_dir,
+        package_chunk_size_bytes=package_chunk_size_bytes,
+        package_max_bytes=package_max_bytes,
+        package_readiness_max_age_seconds=package_readiness_max_age_seconds,
     )
+
+
+def get_signing_settings() -> SigningSettings:
+    """Load Ed25519 manifest signing credentials strictly from environment variables."""
+    _load_env_file()
+    key_id = _require_env("PACKAGE_SIGNING_KEY_ID", min_length=4)
+    private_key_b64 = _require_env("PACKAGE_SIGNING_PRIVATE_KEY_B64", min_length=16)
+    return SigningSettings(key_id=key_id, private_key_b64=private_key_b64)
 
 
 def get_seed_settings() -> SeedSettings:

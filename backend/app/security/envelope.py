@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import os
 from dataclasses import dataclass
 
@@ -33,6 +34,17 @@ class SealedPackage:
     ciphertext_b64: str
     payload_nonce_b64: str
     watermark_sha256: str
+
+
+@dataclass(frozen=True)
+class Phase3BEnvelopeResult:
+    ephemeral_pub_b64: str
+    wrapped_dek_b64: str
+    wrap_nonce_b64: str
+    payload_nonce: bytes
+    ciphertext: bytes
+    recipient_key_ref: str
+    aad_context: dict[str, object]
 
 
 def _b64e(raw: bytes) -> str:
@@ -150,3 +162,119 @@ def unseal_paper_package(
         raise EnvelopeDecryptionError(
             "Failed to unwrap or authenticate sealed examination package"
         ) from exc
+
+
+def build_phase3b_aad_context(
+    *,
+    centre_id: str,
+    session_id: str,
+    assignment_id: str,
+    paper_id: str,
+    paper_batch_id: str,
+    package_id: str,
+    package_version: int,
+    format_version: str,
+) -> dict[str, object]:
+    """Build deterministic AAD binding context covering all required Phase 3B identifiers."""
+    return {
+        "assignment_id": assignment_id,
+        "centre_id": centre_id,
+        "format_version": format_version,
+        "package_id": package_id,
+        "package_version": int(package_version),
+        "paper_batch_id": paper_batch_id,
+        "paper_id": paper_id,
+        "session_id": session_id,
+    }
+
+
+def serialize_phase3b_aad(
+    aad_context: dict[str, object], *, purpose: str
+) -> bytes:
+    """Canonical UTF-8 AAD bytes used for AES-256-GCM encryption and DEK wrapping."""
+    payload = {"aad": aad_context, "purpose": purpose}
+    return json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode("utf-8")
+
+
+def compute_recipient_key_ref(master_public_key_b64: str) -> str:
+    """Compute stable non-secret identifier for the recipient X25519 master key."""
+    digest = hashlib.sha256(_b64d(master_public_key_b64)).hexdigest()[:16]
+    return f"system-master-x25519-{digest}"
+
+
+def _wipe_bytearray(buf: bytearray | None) -> None:
+    if buf is not None:
+        for i in range(len(buf)):
+            buf[i] = 0
+
+
+def seal_phase3b_package_bytes(
+    *,
+    master_public_key_b64: str,
+    plaintext_buffer: bytearray,
+    centre_id: str,
+    session_id: str,
+    assignment_id: str,
+    paper_id: str,
+    paper_batch_id: str,
+    package_id: str,
+    package_version: int,
+    format_version: str,
+) -> Phase3BEnvelopeResult:
+    """Encrypt an in-memory delivery payload with a fresh 256-bit DEK and wrap DEK via X25519+HKDF."""
+    dek_buf: bytearray | None = None
+    kek_buf: bytearray | None = None
+    shared_buf: bytearray | None = None
+    try:
+        master_pub = X25519PublicKey.from_public_bytes(_b64d(master_public_key_b64))
+        aad_context = build_phase3b_aad_context(
+            centre_id=centre_id,
+            session_id=session_id,
+            assignment_id=assignment_id,
+            paper_id=paper_id,
+            paper_batch_id=paper_batch_id,
+            package_id=package_id,
+            package_version=package_version,
+            format_version=format_version,
+        )
+        payload_aad = serialize_phase3b_aad(aad_context, purpose="paper_payload")
+        wrap_aad = serialize_phase3b_aad(aad_context, purpose="dek_wrap")
+
+        dek_buf = bytearray(AESGCM.generate_key(bit_length=256))
+        payload_nonce = os.urandom(12)
+        ciphertext = AESGCM(bytes(dek_buf)).encrypt(
+            payload_nonce,
+            bytes(plaintext_buffer),
+            payload_aad,
+        )
+
+        ephemeral_priv = X25519PrivateKey.generate()
+        ephemeral_pub_bytes = ephemeral_priv.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+        shared_buf = bytearray(ephemeral_priv.exchange(master_pub))
+        kek_buf = bytearray(_derive_kek(bytes(shared_buf)))
+        wrap_nonce = os.urandom(12)
+        wrapped_dek = AESGCM(bytes(kek_buf)).encrypt(
+            wrap_nonce,
+            bytes(dek_buf),
+            wrap_aad,
+        )
+
+        return Phase3BEnvelopeResult(
+            ephemeral_pub_b64=_b64e(ephemeral_pub_bytes),
+            wrapped_dek_b64=_b64e(wrapped_dek),
+            wrap_nonce_b64=_b64e(wrap_nonce),
+            payload_nonce=payload_nonce,
+            ciphertext=ciphertext,
+            recipient_key_ref=compute_recipient_key_ref(master_public_key_b64),
+            aad_context=aad_context,
+        )
+    finally:
+        _wipe_bytearray(dek_buf)
+        _wipe_bytearray(kek_buf)
+        _wipe_bytearray(shared_buf)
+        _wipe_bytearray(plaintext_buffer)
