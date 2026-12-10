@@ -133,3 +133,13 @@ def test_admin_cannot_use_setter_submission_endpoints(client, test_env) -> None:
         },
     )
     assert res.status_code == 403
+
+
+def test_unknown_api_route_returns_404_not_spa(client) -> None:
+    resp = client.get("/api/does-not-exist")
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "Not Found"
+
+    spa_resp = client.get("/")
+    assert spa_resp.status_code == 200
+    assert "SentinelExam" in spa_resp.text
