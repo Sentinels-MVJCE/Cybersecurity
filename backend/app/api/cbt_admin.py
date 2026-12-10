@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.serializers import handle_service_error
 from app.core.db import get_db
 from app.core.permissions import require_admin, require_key_custodian
-from app.models import AnswerKeyPackage, KeyCustodian, User
+from app.models import AnswerKeyPackage, KeyCustodian, SyncBundleRecord, User
 from app.schemas.cbt import (
     AnswerKeyCandidateScoreOut,
     AnswerKeyProvisionRequest,
@@ -21,8 +21,10 @@ from app.schemas.cbt import (
     CandidateTimeExtensionRequest,
     CandidateVariantAuditOut,
     EncryptedAnswerBackupOut,
+    ImportedAuditLogOut,
     RosterProvisionRequest,
     SyncBundleOut,
+    SyncConflictOut,
     SyncExportRequest,
     SyncImportRequest,
 )
@@ -326,6 +328,29 @@ def unlock_and_score_answer_key(
         raise handle_service_error(exc) from exc
 
 
+def _to_sync_bundle_out(
+    rec: SyncBundleRecord, *, replayed_existing: bool = False
+) -> SyncBundleOut:
+    return SyncBundleOut(
+        public_id=rec.public_id,
+        bundle_uuid=rec.bundle_uuid,
+        assignment_public_id=rec.assignment.public_id,
+        centre_code=rec.centre.centre_code,
+        direction=rec.direction,
+        bundle_sha256=rec.bundle_sha256,
+        signing_key_id=rec.signing_key_id,
+        record_counts=json.loads(rec.record_counts_json),
+        storage_path=rec.storage_path,
+        status=rec.status,
+        actor_username=rec.actor_username,
+        source_created_at=rec.source_created_at,
+        conflicts_count=rec.conflicts_count,
+        imported_audit_count=rec.imported_audit_count,
+        created_at=rec.created_at,
+        replayed_existing=replayed_existing,
+    )
+
+
 @router.post("/sync/export", response_model=SyncBundleOut, status_code=status.HTTP_201_CREATED)
 def export_post_exam_sync(
     payload: SyncExportRequest,
@@ -336,20 +361,7 @@ def export_post_exam_sync(
         rec = backup_sync_service.export_sync_bundle(
             db, assignment_public_id=payload.assignment_public_id, actor=current_admin
         )
-        return SyncBundleOut(
-            public_id=rec.public_id,
-            bundle_uuid=rec.bundle_uuid,
-            assignment_public_id=rec.assignment.public_id,
-            centre_code=rec.centre.centre_code,
-            direction=rec.direction,
-            bundle_sha256=rec.bundle_sha256,
-            signing_key_id=rec.signing_key_id,
-            record_counts=json.loads(rec.record_counts_json),
-            storage_path=rec.storage_path,
-            status=rec.status,
-            actor_username=rec.actor_username,
-            created_at=rec.created_at,
-        )
+        return _to_sync_bundle_out(rec)
     except ServiceError as exc:
         raise handle_service_error(exc) from exc
 
@@ -365,23 +377,10 @@ def import_post_exam_sync(
             db,
             assignment_public_id=payload.assignment_public_id,
             storage_path=payload.storage_path,
+            bundle_bytes=payload.bundle_json.encode("utf-8") if payload.bundle_json else None,
             actor=current_admin,
         )
-        return SyncBundleOut(
-            public_id=rec.public_id,
-            bundle_uuid=rec.bundle_uuid,
-            assignment_public_id=rec.assignment.public_id,
-            centre_code=rec.centre.centre_code,
-            direction=rec.direction,
-            bundle_sha256=rec.bundle_sha256,
-            signing_key_id=rec.signing_key_id,
-            record_counts=json.loads(rec.record_counts_json),
-            storage_path=rec.storage_path,
-            status=rec.status,
-            actor_username=rec.actor_username,
-            created_at=rec.created_at,
-            replayed_existing=replayed,
-        )
+        return _to_sync_bundle_out(rec, replayed_existing=replayed)
     except ServiceError as exc:
         raise handle_service_error(exc) from exc
 
@@ -395,22 +394,89 @@ def list_assignment_sync_bundles(
         rows = backup_sync_service.list_sync_bundles(
             db, assignment_public_id=assignment_public_id
         )
+        return [_to_sync_bundle_out(rec) for rec in rows]
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.get("/sync/{assignment_public_id}/bundles/{bundle_public_id}/download")
+def download_assignment_sync_bundle(
+    assignment_public_id: str,
+    bundle_public_id: str,
+    db: Session = Depends(get_db),
+) -> Response:
+    try:
+        rec, raw_bytes = backup_sync_service.read_sync_bundle_bytes(
+            db,
+            assignment_public_id=assignment_public_id,
+            bundle_public_id=bundle_public_id,
+        )
+        return Response(
+            content=raw_bytes,
+            media_type="application/json",
+            headers={
+                "Content-Disposition": f'attachment; filename="sync_{rec.bundle_uuid[:8]}.sync.json"'
+            },
+        )
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.get("/sync/{assignment_public_id}/conflicts", response_model=list[SyncConflictOut])
+def list_assignment_sync_conflicts(
+    assignment_public_id: str,
+    db: Session = Depends(get_db),
+) -> list[SyncConflictOut]:
+    try:
+        rows = backup_sync_service.list_sync_conflicts(
+            db, assignment_public_id=assignment_public_id
+        )
         return [
-            SyncBundleOut(
-                public_id=rec.public_id,
-                bundle_uuid=rec.bundle_uuid,
-                assignment_public_id=rec.assignment.public_id,
-                centre_code=rec.centre.centre_code,
-                direction=rec.direction,
-                bundle_sha256=rec.bundle_sha256,
-                signing_key_id=rec.signing_key_id,
-                record_counts=json.loads(rec.record_counts_json),
-                storage_path=rec.storage_path,
-                status=rec.status,
-                actor_username=rec.actor_username,
-                created_at=rec.created_at,
+            SyncConflictOut(
+                public_id=row.public_id,
+                bundle_uuid=row.bundle_uuid,
+                assignment_public_id=row.assignment.public_id,
+                candidate_public_id=row.candidate.public_id,
+                conflict_type=row.conflict_type,
+                question_ref=row.question_ref,
+                existing_version=json.loads(row.existing_version_json),
+                incoming_version=json.loads(row.incoming_version_json),
+                resolution_status=row.resolution_status,
+                created_at=row.created_at,
             )
-            for rec in rows
+            for row in rows
+        ]
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.get("/sync/{assignment_public_id}/imported-audit", response_model=list[ImportedAuditLogOut])
+def list_assignment_imported_audit_logs(
+    assignment_public_id: str,
+    db: Session = Depends(get_db),
+) -> list[ImportedAuditLogOut]:
+    try:
+        rows = backup_sync_service.list_imported_audit_logs(
+            db, assignment_public_id=assignment_public_id
+        )
+        return [
+            ImportedAuditLogOut(
+                public_id=row.public_id,
+                bundle_uuid=row.bundle_uuid,
+                assignment_public_id=row.assignment.public_id,
+                centre_code=row.centre.centre_code,
+                source_sequence=row.source_sequence,
+                event_type=row.event_type,
+                actor_username=row.actor_username,
+                target_type=row.target_type,
+                target_ref=row.target_ref,
+                details=json.loads(row.details_json),
+                prev_hash=row.prev_hash,
+                event_hash=row.event_hash,
+                source_created_at=row.source_created_at,
+                imported_at=row.imported_at,
+            )
+            for row in rows
         ]
     except ServiceError as exc:
         raise handle_service_error(exc) from exc

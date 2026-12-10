@@ -1325,6 +1325,8 @@ class CandidateVariant(Base):
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utc_now, nullable=False
     )
+    imported_from_bundle_uuid: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    imported_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
     candidate: Mapped["ExamCandidate"] = relationship(back_populates="variant")
     assignment: Mapped["CentreExamAssignment"] = relationship()
@@ -1357,6 +1359,8 @@ class CandidateAnswer(Base):
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
     )
+    imported_from_bundle_uuid: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    imported_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
     candidate: Mapped["ExamCandidate"] = relationship()
     assignment: Mapped["CentreExamAssignment"] = relationship()
@@ -1400,6 +1404,8 @@ class CandidateSubmission(Base):
     submitted_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utc_now, nullable=False
     )
+    imported_from_bundle_uuid: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    imported_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
     candidate: Mapped["ExamCandidate"] = relationship(back_populates="submission")
     assignment: Mapped["CentreExamAssignment"] = relationship()
@@ -1566,7 +1572,77 @@ class SyncBundleRecord(Base):
     storage_path: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     actor_username: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_created_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    conflicts_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    imported_audit_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    assignment: Mapped["CentreExamAssignment"] = relationship()
+    centre: Mapped["ExamCentre"] = relationship()
+
+
+class SyncConflictRecord(Base):
+    """Unresolvable synchronization conflicts stored with both versions for manual admin review."""
+
+    __tablename__ = "sync_conflicts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    bundle_uuid: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    assignment_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("centre_exam_assignments.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    candidate_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_candidates.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    conflict_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    question_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    existing_version_json: Mapped[str] = mapped_column(Text, nullable=False)
+    incoming_version_json: Mapped[str] = mapped_column(Text, nullable=False)
+    resolution_status: Mapped[str] = mapped_column(
+        String(32), default="PENDING_REVIEW", nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    assignment: Mapped["CentreExamAssignment"] = relationship()
+    candidate: Mapped["ExamCandidate"] = relationship()
+
+
+class ImportedAuditLog(Base):
+    """Verified offline centre audit events stored separately from central hash chain."""
+
+    __tablename__ = "imported_audit_logs"
+    __table_args__ = (
+        UniqueConstraint("bundle_uuid", "source_sequence", name="uq_imported_audit_bundle_seq"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    bundle_uuid: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    assignment_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("centre_exam_assignments.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    centre_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_centres.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    source_sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    actor_username: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_ref: Mapped[str] = mapped_column(String(128), nullable=False)
+    details_json: Mapped[str] = mapped_column(Text, nullable=False)
+    prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    event_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    imported_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utc_now, nullable=False
     )
 

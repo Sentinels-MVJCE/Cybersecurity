@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models import AnswerKeyReleaseStatus, CandidateStatus
 from app.schemas.centres import sanitize_structured_text
@@ -236,7 +236,14 @@ class SyncImportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     assignment_public_id: str = Field(min_length=8, max_length=64)
-    storage_path: str = Field(min_length=3, max_length=255)
+    storage_path: str | None = Field(default=None, min_length=3, max_length=255)
+    bundle_json: str | None = Field(default=None, min_length=16, max_length=20_000_000)
+
+    @model_validator(mode="after")
+    def _validate_source(self) -> "SyncImportRequest":
+        if not self.storage_path and not self.bundle_json:
+            raise ValueError("Either storage_path or bundle_json must be provided")
+        return self
 
 
 class SyncBundleOut(BaseModel):
@@ -251,5 +258,38 @@ class SyncBundleOut(BaseModel):
     storage_path: str | None = None
     status: str
     actor_username: str
+    source_created_at: datetime | None = None
+    conflicts_count: int = 0
+    imported_audit_count: int = 0
     created_at: datetime
     replayed_existing: bool = False
+
+
+class SyncConflictOut(BaseModel):
+    public_id: str
+    bundle_uuid: str
+    assignment_public_id: str
+    candidate_public_id: str
+    conflict_type: str
+    question_ref: str | None = None
+    existing_version: dict[str, object]
+    incoming_version: dict[str, object]
+    resolution_status: str
+    created_at: datetime
+
+
+class ImportedAuditLogOut(BaseModel):
+    public_id: str
+    bundle_uuid: str
+    assignment_public_id: str
+    centre_code: str
+    source_sequence: int
+    event_type: str
+    actor_username: str
+    target_type: str
+    target_ref: str
+    details: dict[str, object]
+    prev_hash: str
+    event_hash: str
+    source_created_at: datetime
+    imported_at: datetime
