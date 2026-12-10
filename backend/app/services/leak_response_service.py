@@ -438,6 +438,13 @@ def report_leak_and_lock(
         )
 
     db.commit()
+    try:
+        from app.services import investigation_service
+
+        investigation_service.create_case_for_leak_report_safe(report.id)
+    except Exception:
+        # Post-lock investigation hook must never block or roll back the lock.
+        pass
     return (
         _load_report(db, report.id),
         False,

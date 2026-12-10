@@ -88,6 +88,7 @@ def issue_admin_stepup_token(
             totp_code=payload.totp_code,
             recovery_code=payload.recovery_code,
             paper_ref=payload.paper_ref,
+            target_ref=payload.target_ref,
             scope_type=payload.scope_type,
         )
         return StepupIssueOut(
@@ -96,6 +97,7 @@ def issue_admin_stepup_token(
             ttl_seconds=ttl,
             scope_type=tok.scope_type,
             paper_public_id=paper_pub,
+            target_ref=tok.target_ref,
             session_id=tok.session_id,
         )
     except ServiceError as exc:

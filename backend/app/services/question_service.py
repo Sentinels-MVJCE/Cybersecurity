@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from sqlalchemy import func, select
@@ -18,6 +19,7 @@ from app.models import (
     QuestionEditAction,
     QuestionEditHistory,
     QuestionStatus,
+    QuestionVersionFingerprint,
     Topic,
     User,
     UserRole,
@@ -46,6 +48,70 @@ def normalize_text_for_hash(value: str) -> str:
     lowered = value.lower()
     stripped = re.sub(r"[^\w\s]|_", "", lowered)
     return " ".join(stripped.split())
+
+
+def normalize_nfkc_exact(value: str) -> str:
+    """Normalize text for exact match: Unicode NFKC, lowercase, collapse whitespace, trim."""
+    nfkc = unicodedata.normalize("NFKC", value).lower()
+    return " ".join(nfkc.split())
+
+
+def compute_exact_text_sha256(text: str) -> str:
+    """Compute SHA-256 of NFKC-normalized question text."""
+    return hashlib.sha256(normalize_nfkc_exact(text).encode("utf-8")).hexdigest()
+
+
+def compute_exact_full_sha256(
+    *, text: str, option_a: str, option_b: str, option_c: str, option_d: str
+) -> str:
+    """Compute SHA-256 of NFKC-normalized question text plus sorted NFKC-normalized options."""
+    canonical = json.dumps(
+        {
+            "text": normalize_nfkc_exact(text),
+            "options": sorted(
+                normalize_nfkc_exact(o) for o in (option_a, option_b, option_c, option_d)
+            ),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def record_question_version_fingerprint(
+    db: Session,
+    *,
+    question: Question,
+    edit_history_id: int | None = None,
+) -> QuestionVersionFingerprint:
+    """Store an NFKC SHA-256 fingerprint for a newly saved question version."""
+    max_ver = int(
+        db.scalar(
+            select(func.max(QuestionVersionFingerprint.version_number)).where(
+                QuestionVersionFingerprint.question_id == question.id
+            )
+        )
+        or 0
+    )
+    fp = QuestionVersionFingerprint(
+        public_id=new_uuid(),
+        question_id=question.id,
+        version_number=max_ver + 1,
+        normalized_text_sha256=compute_exact_text_sha256(question.text),
+        normalized_full_sha256=compute_exact_full_sha256(
+            text=question.text,
+            option_a=question.option_a,
+            option_b=question.option_b,
+            option_c=question.option_c,
+            option_d=question.option_d,
+        ),
+        edit_history_id=edit_history_id,
+        created_at=utc_now(),
+    )
+    db.add(fp)
+    db.flush()
+    return fp
 
 
 def compute_question_normalized_hash(
@@ -331,20 +397,21 @@ def create_question(
             "A duplicate question already exists in the question bank"
         ) from exc
 
-    db.add(
-        QuestionEditHistory(
-            public_id=new_uuid(),
-            question_id=question.id,
-            paper_id=None,
-            action=QuestionEditAction.INSERT,
-            author_user_id=setter.id,
-            acting_session_id=session_id,
-            source_ip=source_ip,
-            device_fingerprint=device_fingerprint,
-            created_via=CreatedVia.SETTER,
-            created_at=now,
-        )
+    hist_row = QuestionEditHistory(
+        public_id=new_uuid(),
+        question_id=question.id,
+        paper_id=None,
+        action=QuestionEditAction.INSERT,
+        author_user_id=setter.id,
+        acting_session_id=session_id,
+        source_ip=source_ip,
+        device_fingerprint=device_fingerprint,
+        created_via=CreatedVia.SETTER,
+        created_at=now,
     )
+    db.add(hist_row)
+    db.flush()
+    record_question_version_fingerprint(db, question=question, edit_history_id=hist_row.id)
     record_audit_event(
         db,
         event_type="QUESTION_SUBMITTED",
@@ -494,20 +561,21 @@ def update_setter_question_by_public_id(
             "A duplicate question already exists in the question bank"
         ) from exc
 
-    db.add(
-        QuestionEditHistory(
-            public_id=new_uuid(),
-            question_id=question.id,
-            paper_id=None,
-            action=QuestionEditAction.EDIT,
-            author_user_id=setter.id,
-            acting_session_id=session_id,
-            source_ip=source_ip,
-            device_fingerprint=device_fingerprint,
-            created_via=CreatedVia.SETTER,
-            created_at=utc_now(),
-        )
+    hist_row = QuestionEditHistory(
+        public_id=new_uuid(),
+        question_id=question.id,
+        paper_id=None,
+        action=QuestionEditAction.EDIT,
+        author_user_id=setter.id,
+        acting_session_id=session_id,
+        source_ip=source_ip,
+        device_fingerprint=device_fingerprint,
+        created_via=CreatedVia.SETTER,
+        created_at=utc_now(),
     )
+    db.add(hist_row)
+    db.flush()
+    record_question_version_fingerprint(db, question=question, edit_history_id=hist_row.id)
     record_audit_event(
         db,
         event_type="QUESTION_UPDATED",

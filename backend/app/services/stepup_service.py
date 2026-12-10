@@ -377,6 +377,7 @@ def issue_edit_token(
     totp_code: str | None = None,
     recovery_code: str | None = None,
     paper_ref: str | None = None,
+    target_ref: str | None = None,
     scope_type: StepupScopeType = StepupScopeType.PAPER,
 ) -> tuple[str, AdminEditToken, str | None, int]:
     """Authenticate password + RFC 6238 TOTP (or recovery code) and mint a short-lived edit token."""
@@ -390,10 +391,18 @@ def issue_edit_token(
     _check_stepup_rate_limit(db, username=admin.username, client_ip=ctx.source_ip, now=now)
 
     paper: Paper | None = None
+    cleaned_target_ref: str | None = target_ref.strip() if target_ref and target_ref.strip() else None
     if scope_type == StepupScopeType.PAPER:
         if not paper_ref or not paper_ref.strip():
             raise FieldValidationError("paper_ref", "paper_ref is required for PAPER scope")
         paper = resolve_paper_by_ref(db, paper_ref)
+    elif scope_type == StepupScopeType.INVESTIGATION:
+        if not cleaned_target_ref and paper_ref and paper_ref.strip():
+            cleaned_target_ref = paper_ref.strip()
+        if not cleaned_target_ref:
+            raise FieldValidationError(
+                "target_ref", "target_ref (case public_id) is required for INVESTIGATION scope"
+            )
 
     cred = db.scalar(
         select(AdminTotpCredential).where(AdminTotpCredential.user_id == admin.id)
@@ -492,6 +501,7 @@ def issue_edit_token(
         session_id=ctx.session_id,
         scope_type=scope_type,
         paper_id=paper.id if paper else None,
+        target_ref=cleaned_target_ref,
         token_hash=token_hash,
         source_ip=ctx.source_ip,
         device_fingerprint=ctx.device_fingerprint,
@@ -505,8 +515,8 @@ def issue_edit_token(
         event_type="STEPUP_GRANTED",
         actor_user_id=admin.id,
         actor_username=admin.username,
-        target_type="PAPER" if paper else "SYSTEM_SETTING",
-        target_ref=paper.public_id if paper else PAPER_CAP_SETTING_KEY,
+        target_type="PAPER" if paper else scope_type.value,
+        target_ref=paper.public_id if paper else (cleaned_target_ref or PAPER_CAP_SETTING_KEY),
         details={
             "scope_type": scope_type.value,
             "session_id": ctx.session_id,
@@ -529,8 +539,10 @@ def require_valid_edit_token(
     raw_token: str | None,
     expected_scope: StepupScopeType = StepupScopeType.PAPER,
     paper_id: int | None = None,
+    expected_target_ref: str | None = None,
+    allow_investigation_or_paper_id: int | None = None,
 ) -> AdminEditToken:
-    """Enforce a valid, unrevoked, unexpired, session-bound, paper-scoped step-up edit token."""
+    """Enforce a valid, unrevoked, unexpired, session-bound, target-scoped step-up edit token."""
     if admin.role != UserRole.ADMIN:
         raise ForbiddenError("Only administrators can use step-up edit tokens")
     if not raw_token or not raw_token.strip():
@@ -553,10 +565,24 @@ def require_valid_edit_token(
         reject_reason = "TOKEN_USER_MISMATCH"
     elif tok.session_id != ctx.session_id:
         reject_reason = "TOKEN_SESSION_MISMATCH"
-    elif tok.scope_type != expected_scope:
-        reject_reason = "TOKEN_SCOPE_MISMATCH"
-    elif expected_scope == StepupScopeType.PAPER and tok.paper_id != paper_id:
-        reject_reason = "TOKEN_PAPER_SCOPE_MISMATCH"
+    else:
+        if expected_scope == StepupScopeType.INVESTIGATION:
+            ok_inv = (
+                tok.scope_type == StepupScopeType.INVESTIGATION
+                and expected_target_ref is not None
+                and tok.target_ref == expected_target_ref
+            )
+            ok_paper = (
+                tok.scope_type == StepupScopeType.PAPER
+                and allow_investigation_or_paper_id is not None
+                and tok.paper_id == allow_investigation_or_paper_id
+            )
+            if not (ok_inv or ok_paper):
+                reject_reason = "TOKEN_SCOPE_MISMATCH"
+        elif tok.scope_type != expected_scope:
+            reject_reason = "TOKEN_SCOPE_MISMATCH"
+        elif expected_scope == StepupScopeType.PAPER and tok.paper_id != paper_id:
+            reject_reason = "TOKEN_PAPER_SCOPE_MISMATCH"
 
     if reject_reason is not None:
         record_audit_event(
@@ -1021,7 +1047,7 @@ def admin_insert_question_in_paper(
     db.add(PaperQuestion(paper_id=paper.id, question_id=question.id, position=max_pos + 1))
     db.flush()
 
-    record_question_edit_history(
+    hist_row = record_question_edit_history(
         db,
         question_id=question.id,
         paper_id=paper.id,
@@ -1031,6 +1057,9 @@ def admin_insert_question_in_paper(
         source_ip=ctx.source_ip,
         device_fingerprint=ctx.device_fingerprint,
         created_via=CreatedVia.ADMIN_STEPUP,
+    )
+    question_service.record_question_version_fingerprint(
+        db, question=question, edit_history_id=hist_row.id
     )
     record_audit_event(
         db,
@@ -1135,7 +1164,7 @@ def admin_edit_question_in_paper(
     question.updated_at = utc_now()
     db.flush()
 
-    record_question_edit_history(
+    hist_row = record_question_edit_history(
         db,
         question_id=question.id,
         paper_id=paper.id,
@@ -1145,6 +1174,9 @@ def admin_edit_question_in_paper(
         source_ip=ctx.source_ip,
         device_fingerprint=ctx.device_fingerprint,
         created_via=CreatedVia.ADMIN_STEPUP,
+    )
+    question_service.record_question_version_fingerprint(
+        db, question=question, edit_history_id=hist_row.id
     )
     record_audit_event(
         db,
@@ -1272,12 +1304,25 @@ def list_question_edit_history(
     return list(db.scalars(stmt).unique().all())
 
 
+ALERT_EVENT_TYPES = (
+    "STEPUP_FAILED",
+    "SUSPICIOUS_EDIT",
+    "LEAK_REPORTED",
+    "INVESTIGATION_CASE_OPENED",
+    "INVESTIGATION_SUSPECTED_MATCH",
+    "INVESTIGATION_VARIANT_MATCH",
+    "MULTIPLE_LEAK_REPORTS",
+    "INVESTIGATION_STATUS_CHANGED",
+    "INVESTIGATION_HOOK_FAILED",
+)
+
+
 def list_security_alerts(db: Session, *, limit: int = 50) -> list[dict[str, object]]:
-    """Query recent STEPUP_FAILED and SUSPICIOUS_EDIT events for the Admin alert panel."""
+    """Query recent security & leak-investigation alert events for the Admin alert panel."""
     rows = list(
         db.scalars(
             select(AuditLog)
-            .where(AuditLog.event_type.in_(("STEPUP_FAILED", "SUSPICIOUS_EDIT")))
+            .where(AuditLog.event_type.in_(ALERT_EVENT_TYPES))
             .order_by(AuditLog.id.desc())
             .limit(limit)
         ).all()
@@ -1288,6 +1333,9 @@ def list_security_alerts(db: Session, *, limit: int = 50) -> list[dict[str, obje
             details = json.loads(row.details_json)
         except Exception:
             details = {}
+        case_pub = details.get("case_public_id")
+        if not case_pub and row.target_type == "INVESTIGATION_CASE":
+            case_pub = row.target_ref
         alerts.append(
             {
                 "event_type": row.event_type,
@@ -1298,6 +1346,7 @@ def list_security_alerts(db: Session, *, limit: int = 50) -> list[dict[str, obje
                 "device_fingerprint": details.get("device_fingerprint"),
                 "target_type": row.target_type,
                 "target_ref": row.target_ref,
+                "case_public_id": case_pub,
                 "investigation_flag": str(
                     details.get("investigation_flag", "NEEDS_INVESTIGATION")
                 ),

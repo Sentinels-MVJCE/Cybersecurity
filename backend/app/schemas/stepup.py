@@ -41,6 +41,7 @@ class StepupIssueRequest(BaseModel):
     totp_code: str | None = Field(default=None, max_length=32)
     recovery_code: str | None = Field(default=None, max_length=32)
     paper_ref: str | None = Field(default=None, max_length=64)
+    target_ref: str | None = Field(default=None, max_length=64)
     scope_type: StepupScopeType = StepupScopeType.PAPER
 
 
@@ -50,6 +51,7 @@ class StepupIssueOut(BaseModel):
     ttl_seconds: int
     scope_type: StepupScopeType
     paper_public_id: str | None = None
+    target_ref: str | None = None
     session_id: str
 
 
@@ -87,5 +89,6 @@ class AdminSecurityAlertOut(BaseModel):
     device_fingerprint: str | None = None
     target_type: str
     target_ref: str
+    case_public_id: str | None = None
     investigation_flag: str
     created_at: datetime
