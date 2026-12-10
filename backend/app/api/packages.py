@@ -1,13 +1,14 @@
-"""Administrator routes for Phase 3B encrypted exam packages."""
+"""Administrator routes for Phase 3B encrypted exam packages and resumable downloads."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.serializers import (
     handle_service_error,
     to_package_detail_out,
+    to_package_download_out,
     to_package_summary_out,
     to_signing_key_out,
 )
@@ -16,12 +17,19 @@ from app.core.permissions import require_admin
 from app.models import PackageStatus, User
 from app.schemas.packages import (
     ExamPackageDetailOut,
+    PackageDownloadOut,
+    PackageDownloadResumeRequest,
+    PackageDownloadStartRequest,
     PackageGenerateRequest,
     PackageRevokeRequest,
     PaginatedExamPackagesOut,
     SigningKeyOut,
 )
-from app.services import package_service
+from app.services import download_service, package_service
+from app.services.download_service import (
+    PreconditionFailedError,
+    RangeNotSatisfiableError,
+)
 from app.services.exceptions import ServiceError
 
 router = APIRouter(
@@ -142,5 +150,113 @@ def revoke_package(
             actor=current_admin,
         )
         return to_package_detail_out(pkg)
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.post("/{package_public_id}/download/start", response_model=PackageDownloadOut)
+def start_package_download(
+    package_public_id: str,
+    payload: PackageDownloadStartRequest = Body(default_factory=PackageDownloadStartRequest),
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> PackageDownloadOut:
+    try:
+        dl = download_service.start_or_resume_download(
+            db,
+            package_public_id=package_public_id,
+            centre_public_id=payload.centre_public_id,
+            max_chunks=payload.max_chunks,
+            resume_only=False,
+            actor=current_admin,
+        )
+        return to_package_download_out(dl)
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.post("/{package_public_id}/download/resume", response_model=PackageDownloadOut)
+def resume_package_download(
+    package_public_id: str,
+    payload: PackageDownloadResumeRequest = Body(default_factory=PackageDownloadResumeRequest),
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> PackageDownloadOut:
+    try:
+        dl = download_service.start_or_resume_download(
+            db,
+            package_public_id=package_public_id,
+            centre_public_id=payload.centre_public_id,
+            max_chunks=payload.max_chunks,
+            resume_only=True,
+            actor=current_admin,
+        )
+        return to_package_download_out(dl)
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.get("/{package_public_id}/download", response_model=PackageDownloadOut)
+def get_package_download(
+    package_public_id: str,
+    centre_public_id: str | None = Query(default=None, max_length=64),
+    db: Session = Depends(get_db),
+) -> PackageDownloadOut:
+    try:
+        dl = download_service.get_package_download_status(
+            db,
+            package_public_id=package_public_id,
+            centre_public_id=centre_public_id,
+        )
+        return to_package_download_out(dl)
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.get("/{package_public_id}/stream")
+def stream_package_bytes(
+    package_public_id: str,
+    centre_public_id: str | None = Query(default=None, max_length=64),
+    range_header: str | None = Header(default=None, alias="Range"),
+    if_range_header: str | None = Header(default=None, alias="If-Range"),
+    db: Session = Depends(get_db),
+) -> Response:
+    try:
+        data, start, end_incl, total_size, etag, is_partial = (
+            download_service.read_package_range_for_http(
+                db,
+                package_public_id=package_public_id,
+                range_header=range_header,
+                if_range_header=if_range_header,
+                centre_public_id=centre_public_id,
+            )
+        )
+        headers = {
+            "Accept-Ranges": "bytes",
+            "ETag": f'"{etag}"',
+            "Content-Length": str(len(data)),
+        }
+        if is_partial:
+            headers["Content-Range"] = f"bytes {start}-{end_incl}/{total_size}"
+            return Response(
+                content=data,
+                status_code=status.HTTP_206_PARTIAL_CONTENT,
+                media_type="application/octet-stream",
+                headers=headers,
+            )
+        return Response(
+            content=data,
+            status_code=status.HTTP_200_OK,
+            media_type="application/octet-stream",
+            headers=headers,
+        )
+    except PreconditionFailedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_412_PRECONDITION_FAILED, detail=str(exc)
+        ) from exc
+    except RangeNotSatisfiableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE, detail=str(exc)
+        ) from exc
     except ServiceError as exc:
         raise handle_service_error(exc) from exc
