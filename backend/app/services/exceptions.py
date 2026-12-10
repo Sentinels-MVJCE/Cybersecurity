@@ -42,3 +42,19 @@ class FieldValidationError(ServiceError):
         super().__init__(message)
         self.field = field
         self.message = message
+
+
+class PaperAssignmentValidationError(ServiceError):
+    """Multi-paper assignment error returning per-paper validation details."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        paper_errors: list[dict[str, object]],
+        status_code: int = 422,
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.paper_errors = paper_errors
+        self.status_code = status_code

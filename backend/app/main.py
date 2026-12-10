@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import admin, auth, centres, questions, topics
+from app.api import admin, assignments, auth, centres, questions, topics
 from app.core.config import get_settings
 from app.core.db import get_session_factory
 from app.services.batch_job_service import recover_interrupted_jobs
@@ -51,6 +51,7 @@ def create_app() -> FastAPI:
     app.include_router(questions.router)
     app.include_router(admin.router)
     app.include_router(centres.router)
+    app.include_router(assignments.router)
 
     dist_dir = (Path(__file__).resolve().parents[2] / "frontend" / "dist").resolve()
     index_file = dist_dir / "index.html"

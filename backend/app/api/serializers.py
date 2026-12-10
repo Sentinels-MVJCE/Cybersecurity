@@ -8,7 +8,9 @@ import math
 from fastapi import HTTPException, status
 
 from app.models import (
+    CentreExamAssignment,
     ExamCentre,
+    ExamSession,
     GenerationConfig,
     Job,
     KeyReleaseSession,
@@ -17,6 +19,16 @@ from app.models import (
     PaperDistribution,
     Question,
     User,
+)
+from app.schemas.assignments import (
+    AssignmentCentreRefOut,
+    AssignmentDetailOut,
+    AssignmentStatusHistoryOut,
+    AssignmentSummaryOut,
+    EligibleBatchOut,
+    EligibleBatchPaperOut,
+    ExamSessionSummaryOut,
+    ExamSessionWithAssignmentsOut,
 )
 from app.schemas.centres import ExamCentreDetailOut, ExamCentreOut
 from app.schemas.batch import (
@@ -41,6 +53,7 @@ from app.services.exceptions import (
     InvalidGenerationConfigError,
     InvalidStateError,
     NotFoundError,
+    PaperAssignmentValidationError,
     ServiceError,
 )
 
@@ -116,6 +129,131 @@ def to_paper_detail_out(paper: Paper) -> PaperDetailOut:
                 question=to_question_out(pq.question),
             )
             for pq in ordered_items
+        ],
+    )
+
+
+def to_eligible_batch_out(batch: PaperBatch) -> EligibleBatchOut:
+    return EligibleBatchOut(
+        public_id=batch.public_id,
+        config_public_id=batch.config.public_id,
+        config_name=batch.config.name,
+        config_version=batch.config.version,
+        seed=batch.seed,
+        num_papers=batch.num_papers,
+        questions_per_paper=batch.questions_per_paper,
+        job_status=batch.job.status.value if batch.job else "UNKNOWN",
+        creator_username=batch.creator.username,
+        created_at=batch.created_at,
+    )
+
+
+def to_eligible_batch_paper_out(paper: Paper) -> EligibleBatchPaperOut:
+    return EligibleBatchPaperOut(
+        public_id=paper.public_id,
+        paper_index=paper.paper_index,
+        manifest_content_hash=paper.manifest_content_hash or paper.fingerprint_sha256,
+        paper_content_hash=paper.paper_content_hash or paper.fingerprint_sha256,
+        is_encrypted=paper.is_encrypted,
+        created_at=paper.created_at,
+    )
+
+
+def to_exam_session_summary_out(
+    session_obj: ExamSession, assignment_count: int | None = None
+) -> ExamSessionSummaryOut:
+    count = (
+        assignment_count
+        if assignment_count is not None
+        else len(session_obj.assignments)
+    )
+    return ExamSessionSummaryOut(
+        public_id=session_obj.public_id,
+        title=session_obj.title,
+        exam_date=session_obj.exam_date,
+        start_utc=session_obj.start_utc,
+        end_utc=session_obj.end_utc,
+        timezone=session_obj.timezone,
+        duration_minutes=session_obj.duration_minutes,
+        assignment_count=count,
+        created_by_username=session_obj.creator.username,
+        created_at=session_obj.created_at,
+        updated_at=session_obj.updated_at,
+    )
+
+
+def to_assignment_summary_out(
+    assignment: CentreExamAssignment, assignment_count: int = 1
+) -> AssignmentSummaryOut:
+    centre = assignment.centre
+    return AssignmentSummaryOut(
+        public_id=assignment.public_id,
+        status=assignment.status,
+        exam_session=to_exam_session_summary_out(
+            assignment.exam_session, assignment_count=assignment_count
+        ),
+        centre=AssignmentCentreRefOut(
+            public_id=centre.public_id,
+            centre_code=centre.centre_code,
+            name=centre.name,
+            city=centre.city,
+            state=centre.state,
+            country=centre.country,
+            is_active=centre.is_active,
+        ),
+        batch_public_id=assignment.batch.public_id,
+        paper_public_id=assignment.paper.public_id,
+        paper_index=assignment.paper.paper_index,
+        paper_content_hash_snapshot=assignment.paper_content_hash_snapshot,
+        manifest_hash_snapshot=assignment.manifest_hash_snapshot,
+        release_policy=(
+            json.loads(assignment.release_policy_json)
+            if assignment.release_policy_json
+            else None
+        ),
+        created_by_username=assignment.creator.username,
+        updated_by_username=(
+            assignment.updater.username if assignment.updater else None
+        ),
+        revoked_by_username=(
+            assignment.revoker.username if assignment.revoker else None
+        ),
+        revoked_at=assignment.revoked_at,
+        revoke_reason=assignment.revoke_reason,
+        created_at=assignment.created_at,
+        updated_at=assignment.updated_at,
+    )
+
+
+def to_assignment_detail_out(
+    assignment: CentreExamAssignment, assignment_count: int = 1
+) -> AssignmentDetailOut:
+    base = to_assignment_summary_out(assignment, assignment_count=assignment_count)
+    ordered_history = sorted(assignment.history, key=lambda h: h.id)
+    return AssignmentDetailOut(
+        **base.model_dump(),
+        history=[
+            AssignmentStatusHistoryOut(
+                from_status=h.from_status,
+                to_status=h.to_status,
+                actor_username=h.actor_username,
+                reason=h.reason,
+                changed_at=h.changed_at,
+            )
+            for h in ordered_history
+        ],
+    )
+
+
+def to_exam_session_with_assignments_out(
+    session_obj: ExamSession,
+) -> ExamSessionWithAssignmentsOut:
+    count = len(session_obj.assignments)
+    return ExamSessionWithAssignmentsOut(
+        session=to_exam_session_summary_out(session_obj, assignment_count=count),
+        assignments=[
+            to_assignment_detail_out(a, assignment_count=count)
+            for a in session_obj.assignments
         ],
     )
 
@@ -222,6 +360,20 @@ def handle_service_error(exc: ServiceError) -> HTTPException:
         return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     if isinstance(exc, InvalidGenerationConfigError):
         return HTTPException(status_code=422, detail=str(exc))
+    if isinstance(exc, PaperAssignmentValidationError):
+        return HTTPException(
+            status_code=exc.status_code,
+            detail=[
+                {
+                    "loc": ["body", "paper_public_ids", err["index"]],
+                    "msg": f"{err['paper_public_id']}: {err['message']}",
+                    "type": "value_error",
+                    "paper_public_id": err["paper_public_id"],
+                    "code": err["code"],
+                }
+                for err in exc.paper_errors
+            ],
+        )
     if isinstance(exc, FieldValidationError):
         return HTTPException(
             status_code=422,
@@ -381,5 +533,130 @@ def to_batch_paper_detail_out(paper: Paper) -> BatchPaperDetailOut:
                 question=to_question_out(pq.question),
             )
             for pq in ordered_items
+        ],
+    )
+
+
+def to_eligible_batch_out(batch: PaperBatch) -> EligibleBatchOut:
+    return EligibleBatchOut(
+        public_id=batch.public_id,
+        config_public_id=batch.config.public_id,
+        config_name=batch.config.name,
+        config_version=batch.config.version,
+        seed=batch.seed,
+        num_papers=batch.num_papers,
+        questions_per_paper=batch.questions_per_paper,
+        job_status=batch.job.status.value if batch.job else "UNKNOWN",
+        creator_username=batch.creator.username,
+        created_at=batch.created_at,
+    )
+
+
+def to_eligible_batch_paper_out(paper: Paper) -> EligibleBatchPaperOut:
+    return EligibleBatchPaperOut(
+        public_id=paper.public_id,
+        paper_index=paper.paper_index,
+        manifest_content_hash=paper.manifest_content_hash or paper.fingerprint_sha256,
+        paper_content_hash=paper.paper_content_hash or paper.fingerprint_sha256,
+        is_encrypted=paper.is_encrypted,
+        created_at=paper.created_at,
+    )
+
+
+def to_exam_session_summary_out(
+    session_obj: ExamSession, assignment_count: int | None = None
+) -> ExamSessionSummaryOut:
+    count = (
+        assignment_count
+        if assignment_count is not None
+        else len(session_obj.assignments)
+    )
+    return ExamSessionSummaryOut(
+        public_id=session_obj.public_id,
+        title=session_obj.title,
+        exam_date=session_obj.exam_date,
+        start_utc=session_obj.start_utc,
+        end_utc=session_obj.end_utc,
+        timezone=session_obj.timezone,
+        duration_minutes=session_obj.duration_minutes,
+        assignment_count=count,
+        created_by_username=session_obj.creator.username,
+        created_at=session_obj.created_at,
+        updated_at=session_obj.updated_at,
+    )
+
+
+def to_assignment_summary_out(
+    assignment: CentreExamAssignment, assignment_count: int = 1
+) -> AssignmentSummaryOut:
+    centre = assignment.centre
+    return AssignmentSummaryOut(
+        public_id=assignment.public_id,
+        status=assignment.status,
+        exam_session=to_exam_session_summary_out(
+            assignment.exam_session, assignment_count=assignment_count
+        ),
+        centre=AssignmentCentreRefOut(
+            public_id=centre.public_id,
+            centre_code=centre.centre_code,
+            name=centre.name,
+            city=centre.city,
+            state=centre.state,
+            country=centre.country,
+            is_active=centre.is_active,
+        ),
+        batch_public_id=assignment.batch.public_id,
+        paper_public_id=assignment.paper.public_id,
+        paper_index=assignment.paper.paper_index,
+        paper_content_hash_snapshot=assignment.paper_content_hash_snapshot,
+        manifest_hash_snapshot=assignment.manifest_hash_snapshot,
+        release_policy=(
+            json.loads(assignment.release_policy_json)
+            if assignment.release_policy_json
+            else None
+        ),
+        created_by_username=assignment.creator.username,
+        updated_by_username=(
+            assignment.updater.username if assignment.updater else None
+        ),
+        revoked_by_username=(
+            assignment.revoker.username if assignment.revoker else None
+        ),
+        revoked_at=assignment.revoked_at,
+        revoke_reason=assignment.revoke_reason,
+        created_at=assignment.created_at,
+        updated_at=assignment.updated_at,
+    )
+
+
+def to_assignment_detail_out(
+    assignment: CentreExamAssignment, assignment_count: int = 1
+) -> AssignmentDetailOut:
+    base = to_assignment_summary_out(assignment, assignment_count=assignment_count)
+    ordered_history = sorted(assignment.history, key=lambda h: h.id)
+    return AssignmentDetailOut(
+        **base.model_dump(),
+        history=[
+            AssignmentStatusHistoryOut(
+                from_status=h.from_status,
+                to_status=h.to_status,
+                actor_username=h.actor_username,
+                reason=h.reason,
+                changed_at=h.changed_at,
+            )
+            for h in ordered_history
+        ],
+    )
+
+
+def to_exam_session_with_assignments_out(
+    session_obj: ExamSession,
+) -> ExamSessionWithAssignmentsOut:
+    count = len(session_obj.assignments)
+    return ExamSessionWithAssignmentsOut(
+        session=to_exam_session_summary_out(session_obj, assignment_count=count),
+        assignments=[
+            to_assignment_detail_out(a, assignment_count=count)
+            for a in session_obj.assignments
         ],
     )
