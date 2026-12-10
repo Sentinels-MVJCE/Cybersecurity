@@ -1,6 +1,12 @@
 export type UserRole = "SETTER" | "ADMIN";
 export type Difficulty = "EASY" | "MEDIUM" | "HARD";
 export type QuestionStatus = "PENDING" | "APPROVED" | "REJECTED" | "LOCKED" | "LEAKED";
+export type QuestionSecurityStatus =
+  | "ACTIVE"
+  | "SUSPECTED"
+  | "QUARANTINED"
+  | "PERMANENTLY_BLOCKED"
+  | "REPLACED";
 export type LeakReportSource = "SHARE_CLICK" | "ADMIN_MANUAL" | "CANDIDATE_CLICK";
 export type LeakReportStatus = "ACTIVE_LOCK" | "RESOLVED_REPLACED" | "RESOLVED_FALSE_ALARM";
 export type CorrectOption = "A" | "B" | "C" | "D";
@@ -56,6 +62,8 @@ export interface SetterQuestion {
   status: QuestionStatus;
   rejection_reason: string | null;
   replaces_question_public_id?: string | null;
+  security_status?: QuestionSecurityStatus;
+  security_restriction_message?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -88,6 +96,12 @@ export interface Question {
   rejection_reason: string | null;
   replaces_question_id?: number | null;
   replaces_question_public_id?: string | null;
+  security_status?: QuestionSecurityStatus;
+  quarantined_at?: string | null;
+  quarantine_reason?: string | null;
+  permanently_blocked_at?: string | null;
+  duplicate_flag_status?: string;
+  duplicate_flag_details_json?: string | null;
   author_username?: string | null;
   acting_session_id?: string | null;
   source_ip?: string | null;
@@ -1269,4 +1283,113 @@ export interface DetectLeakResponse {
   matches: InvestigationMatch[];
   evidence_recorded_public_id: string | null;
   disclaimer: string;
+}
+
+export interface AffectedPaperItem {
+  public_id: string;
+  paper_id: number;
+  paper_public_id: string;
+  question_version_number: number | null;
+  paper_state_snapshot: string;
+  paper_leak_status: string;
+  package_revoked_count: number;
+  package_statuses: string[];
+  release_statuses: string[];
+  identified_at: string;
+}
+
+export interface ConfirmLeakResponse {
+  question_public_id: string;
+  version_number: number | null;
+  version_fingerprint_status: string;
+  topic_name: string;
+  original_setter_username: string;
+  investigation_reference: string;
+  case_public_id: string;
+  security_status: QuestionSecurityStatus;
+  affected_papers: AffectedPaperItem[];
+  confirmed_at: string;
+  approving_admin_username: string;
+  reason: string;
+  idempotent_replay: boolean;
+}
+
+export interface CompromisedHistoryItem {
+  public_id: string;
+  previous_status: string;
+  new_status: string;
+  actor_username: string;
+  investigation_public_id: string | null;
+  investigation_reference: string | null;
+  paper_public_id: string | null;
+  reason: string;
+  created_at: string;
+}
+
+export interface DuplicateFlagDetail {
+  status: string;
+  matches: Array<Record<string, unknown>>;
+  cleared_by_username: string | null;
+  cleared_at: string | null;
+  clear_reason: string | null;
+}
+
+export interface ReplacementLinkItem {
+  public_id: string;
+  status: QuestionStatus;
+  security_status: QuestionSecurityStatus;
+  setter_username: string;
+  topic_name: string;
+  difficulty: string;
+  duplicate_flag_status: string;
+  duplicate_flag_details: DuplicateFlagDetail | null;
+  reviewer_username: string | null;
+  reviewed_at: string | null;
+  replacement_approval_reason: string | null;
+  rejection_reason: string | null;
+  created_at: string;
+}
+
+export interface CompromisedOverview {
+  suspected_count: number;
+  quarantined_count: number;
+  permanently_blocked_count: number;
+  replaced_count: number;
+  pending_replacements_count: number;
+  flagged_duplicates_count: number;
+  affected_papers_count: number;
+}
+
+export interface CompromisedQuestionSummary {
+  question_public_id: string;
+  topic_id: number;
+  topic_name: string;
+  difficulty: string;
+  setter_username: string;
+  latest_version_number: number | null;
+  version_fingerprint_status: string;
+  investigation_public_id: string | null;
+  investigation_reference: string | null;
+  question_status: QuestionStatus;
+  security_status: QuestionSecurityStatus;
+  quarantined_at: string | null;
+  approving_admin_username: string | null;
+  quarantine_reason: string | null;
+  permanently_blocked_at: string | null;
+  permanently_blocked_by_username: string | null;
+  replacement_status: string;
+  pending_replacements_count: number;
+  affected_papers_count: number;
+  duplicate_flag_status: string;
+}
+
+export interface CompromisedQuestionDetail extends CompromisedQuestionSummary {
+  provenance: QuestionProvenance;
+  investigations: Array<Record<string, unknown>>;
+  evidence_references: Array<Record<string, unknown>>;
+  affected_papers: AffectedPaperItem[];
+  status_history: CompromisedHistoryItem[];
+  replacements: ReplacementLinkItem[];
+  related_audit_events: Array<Record<string, unknown>>;
+  quarantine_limitation_notice: string;
 }

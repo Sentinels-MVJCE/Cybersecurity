@@ -105,6 +105,13 @@ export function SetterDashboardPage() {
               <strong>Rejection Reason:</strong> {selected.rejection_reason}
             </div>
           )}
+          {selected.security_status && selected.security_status !== "ACTIVE" && (
+            <div className="alert alert-error" role="status">
+              <strong>Security Status ({selected.security_status}):</strong>{" "}
+              {selected.security_restriction_message ??
+                "This question is unavailable for examination generation due to a security restriction. Contact Admin if you believe this is an error."}
+            </div>
+          )}
         </div>
       )}
 
@@ -142,6 +149,16 @@ export function SetterDashboardPage() {
                       <td>{q.text}</td>
                       <td>
                         <StatusBadge status={q.status} />
+                        {q.security_status && q.security_status !== "ACTIVE" && (
+                          <div style={{ marginTop: "0.25rem" }}>
+                            <span className="badge badge-rejected">{q.security_status}</span>
+                            {q.security_restriction_message && (
+                              <div className="page-subtitle" style={{ marginTop: "0.25rem" }}>
+                                {q.security_restriction_message}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td>{new Date(q.created_at).toLocaleDateString()}</td>
                       <td>{q.rejection_reason ?? "—"}</td>
@@ -154,7 +171,27 @@ export function SetterDashboardPage() {
                           >
                             View
                           </button>
-                          {q.status === "PENDING" || q.status === "REJECTED" ? (
+                          {q.security_status &&
+                          q.security_status !== "ACTIVE" ? (
+                            q.security_status === "QUARANTINED" ||
+                            q.security_status === "PERMANENTLY_BLOCKED" ||
+                            q.security_status === "SUSPECTED" ||
+                            q.status === "LEAKED" ? (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-primary"
+                                onClick={() =>
+                                  navigate("/setter/submit", {
+                                    state: { replacesQuestionPublicId: q.public_id },
+                                  })
+                                }
+                              >
+                                Submit Replacement
+                              </button>
+                            ) : (
+                              <span className="badge badge-neutral">Restricted</span>
+                            )
+                          ) : q.status === "PENDING" || q.status === "REJECTED" ? (
                             <button
                               type="button"
                               className="btn btn-sm btn-primary"

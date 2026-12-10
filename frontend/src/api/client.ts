@@ -1423,3 +1423,131 @@ export function fetchQuestionProvenance(
     `/api/admin/investigations/provenance/questions/${encodeURIComponent(questionPublicId)}`
   );
 }
+
+export function confirmLeakOnCase(
+  casePublicId: string,
+  payload: {
+    disposition: "QUARANTINED" | "PERMANENTLY_BLOCKED";
+    reason: string;
+    question_public_id?: string;
+    version_number?: number;
+  },
+  editToken: string
+): Promise<import("./types").ConfirmLeakResponse> {
+  return request<import("./types").ConfirmLeakResponse>(
+    `/api/admin/investigations/cases/${encodeURIComponent(casePublicId)}/confirm-leak`,
+    {
+      method: "POST",
+      headers: { "X-Admin-Edit-Token": editToken },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function fetchCompromisedOverview(): Promise<import("./types").CompromisedOverview> {
+  return request<import("./types").CompromisedOverview>(
+    "/api/admin/compromised-questions/overview"
+  );
+}
+
+export function fetchCompromisedQuestions(filters?: {
+  security_status?: string;
+  topic_id?: number;
+  setter?: string;
+  date_from?: string;
+  paper_public_id?: string;
+}): Promise<import("./types").CompromisedQuestionSummary[]> {
+  const params = new URLSearchParams();
+  if (filters?.security_status) params.set("security_status", filters.security_status);
+  if (filters?.topic_id) params.set("topic_id", String(filters.topic_id));
+  if (filters?.setter) params.set("setter", filters.setter);
+  if (filters?.date_from) params.set("date_from", filters.date_from);
+  if (filters?.paper_public_id) params.set("paper_public_id", filters.paper_public_id);
+  const qs = params.toString();
+  return request<import("./types").CompromisedQuestionSummary[]>(
+    `/api/admin/compromised-questions${qs ? `?${qs}` : ""}`
+  );
+}
+
+export function fetchCompromisedQuestionDetail(
+  questionPublicId: string
+): Promise<import("./types").CompromisedQuestionDetail> {
+  return request<import("./types").CompromisedQuestionDetail>(
+    `/api/admin/compromised-questions/${encodeURIComponent(questionPublicId)}`
+  );
+}
+
+export function clearFalseAlarmQuestionSecurity(
+  questionPublicId: string,
+  reason: string,
+  editToken: string
+): Promise<import("./types").CompromisedQuestionDetail> {
+  return request<import("./types").CompromisedQuestionDetail>(
+    `/api/admin/compromised-questions/${encodeURIComponent(questionPublicId)}/clear-false-alarm`,
+    {
+      method: "POST",
+      headers: { "X-Admin-Edit-Token": editToken },
+      body: JSON.stringify({ reason }),
+    }
+  );
+}
+
+export function permanentlyBlockQuestion(
+  questionPublicId: string,
+  reason: string,
+  editToken: string
+): Promise<import("./types").CompromisedQuestionDetail> {
+  return request<import("./types").CompromisedQuestionDetail>(
+    `/api/admin/compromised-questions/${encodeURIComponent(questionPublicId)}/permanently-block`,
+    {
+      method: "POST",
+      headers: { "X-Admin-Edit-Token": editToken },
+      body: JSON.stringify({ reason }),
+    }
+  );
+}
+
+export function clearDuplicateFlagOnReplacement(
+  replacementPublicId: string,
+  reason: string,
+  editToken: string
+): Promise<{ replacement_public_id: string; duplicate_flag_status: string; clear_reason: string }> {
+  return request(
+    `/api/admin/compromised-questions/replacements/${encodeURIComponent(replacementPublicId)}/clear-duplicate-flag`,
+    {
+      method: "POST",
+      headers: { "X-Admin-Edit-Token": editToken },
+      body: JSON.stringify({ reason }),
+    }
+  );
+}
+
+export function approveCompromisedReplacement(
+  replacementPublicId: string,
+  reason: string,
+  editToken: string
+): Promise<Record<string, unknown>> {
+  return request(
+    `/api/admin/compromised-questions/replacements/${encodeURIComponent(replacementPublicId)}/approve`,
+    {
+      method: "POST",
+      headers: { "X-Admin-Edit-Token": editToken },
+      body: JSON.stringify({ reason }),
+    }
+  );
+}
+
+export function rejectCompromisedReplacement(
+  replacementPublicId: string,
+  reason: string,
+  editToken: string
+): Promise<Record<string, unknown>> {
+  return request(
+    `/api/admin/compromised-questions/replacements/${encodeURIComponent(replacementPublicId)}/reject`,
+    {
+      method: "POST",
+      headers: { "X-Admin-Edit-Token": editToken },
+      body: JSON.stringify({ reason }),
+    }
+  );
+}

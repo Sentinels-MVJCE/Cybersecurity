@@ -15,6 +15,8 @@ import { CandidateLoginPage } from "./pages/CandidateLoginPage";
 import { CentreDetailPage } from "./pages/CentreDetailPage";
 import { CentresListPage } from "./pages/CentresListPage";
 import { CentresReleasePage } from "./pages/CentresReleasePage";
+import { CompromisedQuestionDetailPage } from "./pages/CompromisedQuestionDetailPage";
+import { CompromisedQuestionsPage } from "./pages/CompromisedQuestionsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { LeakInvestigationDetailPage } from "./pages/LeakInvestigationDetailPage";
 import { LeakInvestigationsPage } from "./pages/LeakInvestigationsPage";
@@ -83,6 +85,11 @@ export function AppRoutes() {
           <Route
             path="/admin/investigations/:casePublicId"
             element={<LeakInvestigationDetailPage />}
+          />
+          <Route path="/admin/compromised-questions" element={<CompromisedQuestionsPage />} />
+          <Route
+            path="/admin/compromised-questions/:questionPublicId"
+            element={<CompromisedQuestionDetailPage />}
           />
           <Route path="/admin/release" element={<CentresReleasePage />} />
           <Route path="/admin/audit" element={<AuditLogsPage />} />

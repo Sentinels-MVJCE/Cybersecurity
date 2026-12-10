@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import {
   addInvestigationNote,
   ApiError,
+  confirmLeakOnCase,
   detectQuestionLeak,
   fetchInvestigationCaseDetail,
   getInvestigationEvidenceDownloadUrl,
@@ -10,6 +11,7 @@ import {
   uploadInvestigationEvidence,
 } from "../api/client";
 import type {
+  ConfirmLeakResponse,
   EvidenceType,
   InvestigationConfidence,
   InvestigationStatus,
@@ -86,6 +88,14 @@ export function LeakInvestigationDetailPage() {
   const [stepupToken, setStepupToken] = useState<StepupIssueResponse | null>(null);
   const [showStepupModal, setShowStepupModal] = useState(false);
   const [transBusy, setTransBusy] = useState(false);
+
+  // Confirm Leak & Quarantine state
+  const [confirmDisposition, setConfirmDisposition] = useState<"QUARANTINED" | "PERMANENTLY_BLOCKED">(
+    "QUARANTINED"
+  );
+  const [confirmReason, setConfirmReason] = useState("");
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmResult, setConfirmResult] = useState<ConfirmLeakResponse | null>(null);
 
   async function loadDetail() {
     if (!casePublicId) return;
@@ -218,6 +228,38 @@ export function LeakInvestigationDetailPage() {
       setError(err instanceof ApiError ? err.message : "Status transition failed");
     } finally {
       setTransBusy(false);
+    }
+  };
+
+  const handleConfirmLeakSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!casePublicId) return;
+    if (!stepupToken) {
+      setShowStepupModal(true);
+      return;
+    }
+    setConfirmBusy(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await confirmLeakOnCase(
+        casePublicId,
+        {
+          disposition: confirmDisposition,
+          reason: confirmReason.trim(),
+        },
+        stepupToken.edit_token
+      );
+      setConfirmResult(res);
+      setConfirmReason("");
+      setFeedback(
+        `Leak confirmed (${res.security_status}) for question ${res.question_public_id}. Quarantine prevents future generation only; external copies cannot be recalled.`
+      );
+      await loadDetail();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Leak confirmation failed");
+    } finally {
+      setConfirmBusy(false);
     }
   };
 
@@ -674,6 +716,60 @@ export function LeakInvestigationDetailPage() {
             </button>
           </div>
         </form>
+
+        {(detail.status === "UNDER_INVESTIGATION" ||
+          detail.status === "SUSPECTED_SOURCE_IDENTIFIED") &&
+          detail.primary_question_public_id && (
+            <div className="security-zone" style={{ marginTop: "1.5rem", padding: "1rem" }}>
+              <h4 className="panel-title">Confirm Leak &amp; Quarantine Question (CONFIRM_LEAK)</h4>
+              <p className="page-subtitle">
+                Requires Admin Step-Up and mandatory written reason. Blocks future paper generation and revokes
+                unreleased packages, but cannot recall copies already downloaded or photographed.
+              </p>
+              <form onSubmit={handleConfirmLeakSubmit} className="form-grid">
+                <label className="field-block">
+                  <span>Disposition</span>
+                  <select
+                    value={confirmDisposition}
+                    onChange={(e) =>
+                      setConfirmDisposition(e.target.value as "QUARANTINED" | "PERMANENTLY_BLOCKED")
+                    }
+                  >
+                    <option value="QUARANTINED">QUARANTINED</option>
+                    <option value="PERMANENTLY_BLOCKED">PERMANENTLY_BLOCKED (Permanent)</option>
+                  </select>
+                </label>
+                <label className="field-block" style={{ gridColumn: "1 / -1" }}>
+                  <span>Written Confirmation Reason *</span>
+                  <input
+                    required
+                    minLength={5}
+                    value={confirmReason}
+                    onChange={(e) => setConfirmReason(e.target.value)}
+                    placeholder="Document confirmed compromise basis..."
+                  />
+                </label>
+                <div>
+                  <button type="submit" className="btn-primary" disabled={confirmBusy}>
+                    {confirmBusy
+                      ? "Confirming..."
+                      : stepupToken
+                        ? "Confirm Leak & Quarantine"
+                        : "Verify Admin Step-Up to Confirm Leak"}
+                  </button>
+                </div>
+              </form>
+              {confirmResult && (
+                <div className="alert alert-success" style={{ marginTop: "0.75rem" }}>
+                  <strong>{confirmResult.security_status}</strong> applied to{" "}
+                  <Link to={`/admin/compromised-questions/${confirmResult.question_public_id}`}>
+                    {confirmResult.question_public_id}
+                  </Link>{" "}
+                  ({confirmResult.affected_papers.length} affected paper(s) recorded).
+                </div>
+              )}
+            </div>
+          )}
       </section>
     </div>
   );
