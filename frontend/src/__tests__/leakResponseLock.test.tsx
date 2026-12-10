@@ -28,7 +28,7 @@ describe("Leak-Response Lock UI", () => {
     vi.restoreAllMocks();
   });
 
-  it("requires confirmation, posts report before Web Share, and sends decoy reference only on Setter Dashboard", async () => {
+  it("shares immediately without confirmation, posts report before Web Share, and sends decoy reference only", async () => {
     const user = userEvent.setup();
     const callOrder: string[] = [];
     const secretQuestionText = "TOP SECRET VECTOR SPACE QUESTION TEXT 9912?";
@@ -127,9 +127,12 @@ describe("Leak-Response Lock UI", () => {
     });
 
     await user.click(screen.getByRole("button", { name: "Share" }));
-    expect(screen.getByText("Sharing a question locks the whole paper")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "Confirm Share & Lock" }));
+    expect(
+      screen.queryByText(/Sharing a question locks the whole paper/i)
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("dialog", { name: /Confirm share lock/i })
+    ).not.toBeInTheDocument();
 
     await waitFor(() => {
       expect(shareMock).toHaveBeenCalledTimes(1);

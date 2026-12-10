@@ -4,7 +4,17 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
-from app.models import Difficulty, Question, QuestionStatus, Topic, User
+from app.models import (
+    CreatedVia,
+    Difficulty,
+    Question,
+    QuestionEditHistory,
+    QuestionSecurityStatus,
+    QuestionStatus,
+    QuestionVersionFingerprint,
+    Topic,
+    User,
+)
 from app.models.entities import utc_now
 from app.services.question_service import compute_question_normalized_hash
 from tests.conftest import login_client
@@ -323,3 +333,99 @@ def test_admin_question_filters_and_pagination(client, test_env) -> None:
         q["topic_id"] == 1 and q["setter_username"] == "setter1" and q["status"] == "APPROVED"
         for q in data["items"]
     )
+
+
+def test_setter3_submission_attribution_fingerprints_and_admin_bank_visibility(
+    client, seeded_db, test_env
+) -> None:
+    # Create setter3 as admin, log in as setter3, create a topic and submit a question
+    login_client(client, test_env["SEED_ADMIN_USERNAME"], test_env["SEED_ADMIN_PASSWORD"])
+    s3_create = client.post(
+        "/api/admin/setters",
+        json={"username": "setter3", "password": "Setter3Strong!99"},
+    )
+    assert s3_create.status_code == 201, s3_create.text
+
+    login_client(client, "setter3", "Setter3Strong!99")
+    t_resp = client.post("/api/topics", json={"name": "Applied Cryptography"})
+    assert t_resp.status_code == 201, t_resp.text
+    topic_id = t_resp.json()["id"]
+
+    payload = _sample_payload(topic_id=topic_id, suffix="setter3-attr")
+    sub = client.post(
+        "/api/questions",
+        json=payload,
+        headers={"X-Client-Fingerprint": "setter3-browser-device-01"},
+    )
+    assert sub.status_code == 201, sub.text
+    sdata = sub.json()
+    assert sdata["status"] == "PENDING"
+    assert sdata["security_status"] == "ACTIVE"
+
+    seeded_db.expire_all()
+    q_row = seeded_db.scalar(select(Question).where(Question.public_id == sdata["public_id"]))
+    assert q_row is not None
+    assert q_row.author_user_id == q_row.setter_id
+    assert q_row.acting_session_id is not None
+    assert q_row.source_ip is not None
+    assert q_row.device_fingerprint == "setter3-browser-device-01"
+    assert q_row.created_via == CreatedVia.SETTER
+    assert q_row.security_status == QuestionSecurityStatus.ACTIVE
+
+    hist = seeded_db.scalar(
+        select(QuestionEditHistory).where(QuestionEditHistory.question_id == q_row.id)
+    )
+    assert hist is not None and hist.device_fingerprint == "setter3-browser-device-01"
+
+    fp = seeded_db.scalar(
+        select(QuestionVersionFingerprint).where(
+            QuestionVersionFingerprint.question_id == q_row.id
+        )
+    )
+    assert fp is not None and fp.version_number == 1
+
+    # Question appears in Admin Question Bank immediately as PENDING
+    login_client(client, test_env["SEED_ADMIN_USERNAME"], test_env["SEED_ADMIN_PASSWORD"])
+    bank = client.get(
+        "/api/admin/questions?setter_username=setter3&status=PENDING&page=1&page_size=20"
+    )
+    assert bank.status_code == 200
+    items = bank.json()["items"]
+    assert any(item["public_id"] == q_row.public_id for item in items)
+
+
+def test_blocked_duplicate_and_invalid_replaces_question_return_clean_4xx(
+    client, seeded_db, test_env
+) -> None:
+    active_q = seeded_db.scalar(
+        select(Question).where(
+            Question.status == QuestionStatus.APPROVED,
+            Question.security_status == QuestionSecurityStatus.ACTIVE,
+        )
+    )
+    assert active_q is not None
+
+    login_client(client, test_env["SEED_SETTER1_USERNAME"], test_env["SEED_SETTER1_PASSWORD"])
+    # Referencing a non-leaked ACTIVE question in replaces_question_public_id -> clean 422
+    bad_rep = _sample_payload(topic_id=active_q.topic_id, suffix="bad-replace-ref")
+    bad_rep["replaces_question_public_id"] = active_q.public_id
+    r_bad = client.post("/api/questions", json=bad_rep)
+    assert r_bad.status_code == 422
+    assert "replaces_question_public_id" in str(r_bad.json()["detail"])
+
+    # Blocked question duplicate screening -> clean 409 Conflict (never 500)
+    active_q.security_status = QuestionSecurityStatus.QUARANTINED
+    seeded_db.commit()
+    dup_blocked = {
+        "topic_id": active_q.topic_id,
+        "difficulty": active_q.difficulty.value,
+        "text": active_q.text,
+        "option_a": active_q.option_a,
+        "option_b": active_q.option_b,
+        "option_c": active_q.option_c,
+        "option_d": active_q.option_d,
+        "correct_option": active_q.correct_option,
+    }
+    r_blk = client.post("/api/questions", json=dup_blocked)
+    assert r_blk.status_code == 409
+    assert "duplicate" in r_blk.json()["detail"].lower()

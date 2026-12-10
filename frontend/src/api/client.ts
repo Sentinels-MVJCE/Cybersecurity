@@ -87,10 +87,11 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
         const messages: string[] = [];
         for (const item of items) {
           const field = item.loc?.[item.loc.length - 1];
-          const msg = item.msg ?? "Invalid value";
-          messages.push(field ? `${String(field)}: ${msg}` : msg);
-          if (field !== undefined) {
-            fieldErrors[String(field)] = msg;
+          const msg = (item.msg ?? "Invalid value").replace(/^Value error,\s*/i, "");
+          const fieldKey = field !== undefined ? String(field) : "";
+          messages.push(fieldKey && fieldKey !== "body" ? `${fieldKey}: ${msg}` : msg);
+          if (field !== undefined && fieldKey !== "body") {
+            fieldErrors[fieldKey] = msg;
           }
         }
         if (messages.length > 0) {

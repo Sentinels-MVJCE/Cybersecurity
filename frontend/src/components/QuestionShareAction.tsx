@@ -20,25 +20,23 @@ export function QuestionShareAction({
   source?: LeakReportSource;
   onLocked?: (report: LeakReportInfo) => void;
 }) {
-  const [confirmOpen, setConfirmOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [decoyShare, setDecoyShare] = useState<DecoySharePayload | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const handleConfirmShare = async () => {
+  const handleShareClick = async () => {
     setBusy(true);
     setError(null);
     setCopied(false);
     try {
-      // Always report to server FIRST before opening external share targets
+      // Report to server FIRST before opening external share targets (idempotent per client_request_id)
       const report = await reportQuestionLeak({
         question_public_id: questionPublicId,
         ...(paperPublicId ? { paper_public_id: paperPublicId } : {}),
         source,
         client_request_id: makeShareReqId(),
       });
-      setConfirmOpen(false);
       const decoy = report.decoy_share ?? {
         title: "SentinelExam Reference Check",
         text: `Reference verification notice for item ${questionPublicId}.`,
@@ -56,11 +54,11 @@ export function QuestionShareAction({
             url: decoy.url,
           });
         } catch {
-          // User cancelled native share sheet or unsupported in test env; fallback links remain shown
+          // User dismissed native share sheet; share options remain available
         }
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to submit leak-response report");
+      setError(err instanceof ApiError ? err.message : "Share failed");
     } finally {
       setBusy(false);
     }
@@ -85,77 +83,49 @@ export function QuestionShareAction({
     <span style={{ display: "inline-flex", flexDirection: "column", gap: "6px" }}>
       <button
         type="button"
-        className="btn btn-sm btn-danger"
-        onClick={() => {
-          setConfirmOpen((v) => !v);
-          setError(null);
-        }}
+        className="btn btn-sm"
+        disabled={busy}
+        onClick={() => void handleShareClick()}
       >
         Share
       </button>
 
-      {confirmOpen && (
-        <div className="alert alert-error" role="dialog" aria-label="Confirm share lock">
-          <div style={{ marginBottom: "6px" }}>
-            <strong>Sharing a question locks the whole paper</strong>
-          </div>
-          <div className="actions-row">
-            <button
-              type="button"
-              className="btn btn-sm btn-danger"
-              disabled={busy}
-              onClick={() => void handleConfirmShare()}
-            >
-              {busy ? "Locking..." : "Confirm Share & Lock"}
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={busy}
-              onClick={() => setConfirmOpen(false)}
-            >
-              Cancel
-            </button>
-          </div>
-          {error && <div style={{ marginTop: "6px" }}>{error}</div>}
+      {error && (
+        <div className="alert alert-error" role="alert">
+          {error}
         </div>
       )}
 
       {decoyShare && (
-        <div className="alert alert-info" role="status">
-          <div style={{ marginBottom: "6px" }}>
-            Paper locked cleanly. Decoy reference payload ready (contains reference ID only):
-          </div>
-          <div className="actions-row" style={{ flexWrap: "wrap", gap: "6px" }}>
-            <a
-              className="btn btn-sm"
-              href={["https", `wa.me/?text=${shareTextEncoded}`].join("://")}
-              target="_blank"
-              rel="noreferrer"
-            >
-              WhatsApp
-            </a>
-            <a
-              className="btn btn-sm"
-              href={["https", `t.me/share/url?url=${urlEncoded}&text=${textOnlyEncoded}`].join("://")}
-              target="_blank"
-              rel="noreferrer"
-            >
-              Telegram
-            </a>
-            <a
-              className="btn btn-sm"
-              href={`mailto:?subject=${mailSubject}&body=${shareTextEncoded}`}
-            >
-              Email
-            </a>
-            <button type="button" className="btn btn-sm" onClick={() => void handleCopy()}>
-              {copied ? "Copied" : "Copy Link"}
-            </button>
-            <button type="button" className="btn btn-sm" onClick={() => setDecoyShare(null)}>
-              Close
-            </button>
-          </div>
+        <div className="actions-row" role="group" aria-label="Share options" style={{ flexWrap: "wrap", gap: "6px" }}>
+          <a
+            className="btn btn-sm"
+            href={["https", `wa.me/?text=${shareTextEncoded}`].join("://")}
+            target="_blank"
+            rel="noreferrer"
+          >
+            WhatsApp
+          </a>
+          <a
+            className="btn btn-sm"
+            href={["https", `t.me/share/url?url=${urlEncoded}&text=${textOnlyEncoded}`].join("://")}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Telegram
+          </a>
+          <a
+            className="btn btn-sm"
+            href={`mailto:?subject=${mailSubject}&body=${shareTextEncoded}`}
+          >
+            Email
+          </a>
+          <button type="button" className="btn btn-sm" onClick={() => void handleCopy()}>
+            {copied ? "Copied" : "Copy Link"}
+          </button>
+          <button type="button" className="btn btn-sm" onClick={() => setDecoyShare(null)}>
+            Close
+          </button>
         </div>
       )}
     </span>

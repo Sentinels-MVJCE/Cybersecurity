@@ -133,19 +133,62 @@ export function QuestionSubmissionPage() {
     setError(null);
     setFieldErrors({});
     setSuccess(null);
+
+    const parsedTopicId = Number(topicId);
+    const trimmedText = text.trim();
+    const trimmedOpts = [
+      optionA.trim(),
+      optionB.trim(),
+      optionC.trim(),
+      optionD.trim(),
+    ];
+    const trimmedReplace = replacesQuestionPublicId.trim();
+
+    if (!Number.isInteger(parsedTopicId) || parsedTopicId <= 0) {
+      setError("Please select a valid examination topic.");
+      setFieldErrors({ topic_id: "Please select a valid examination topic." });
+      return;
+    }
+    if (trimmedText.length < 10) {
+      const msg = "Question text must be at least 10 non-whitespace characters.";
+      setError(msg);
+      setFieldErrors({ text: msg });
+      return;
+    }
+    if (trimmedText.length > 2000) {
+      const msg = "Question text must not exceed 2000 characters.";
+      setError(msg);
+      setFieldErrors({ text: msg });
+      return;
+    }
+    if (trimmedOpts.some((opt) => opt.length === 0)) {
+      setError("All four answer options must be non-empty.");
+      return;
+    }
+    const distinctOpts = new Set(trimmedOpts.map((opt) => opt.replace(/\s+/g, " ").toLowerCase()));
+    if (distinctOpts.size !== 4) {
+      setError("All four answer options must be distinct.");
+      return;
+    }
+    if (!isEdit && trimmedReplace && trimmedReplace.length < 8) {
+      setError("Replacement question reference must be at least 8 characters if provided.");
+      setFieldErrors({ replaces_question_public_id: "Invalid question reference format." });
+      return;
+    }
+
     setSubmitting(true);
 
     const payload = {
-      topic_id: Number(topicId),
+      topic_id: parsedTopicId,
       difficulty,
-      text,
-      option_a: optionA,
-      option_b: optionB,
-      option_c: optionC,
-      option_d: optionD,
+      text: trimmedText,
+      option_a: trimmedOpts[0],
+      option_b: trimmedOpts[1],
+      option_c: trimmedOpts[2],
+      option_d: trimmedOpts[3],
       correct_option: correctOption,
-      ...(!isEdit && replacesQuestionPublicId.trim()
-        ? { replaces_question_public_id: replacesQuestionPublicId.trim() }
+      ...(!isEdit && trimmedReplace
+        ? { replaces_question_public_id: trimmedReplace }
         : {}),
       ...(!isEdit && recoveryCasePublicId.trim()
         ? { recovery_case_public_id: recoveryCasePublicId.trim() }

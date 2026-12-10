@@ -402,6 +402,9 @@ def create_question(
     )
 
     now = utc_now()
+    bounded_session_id = session_id[:64] if session_id else None
+    bounded_ip = source_ip[:64] if source_ip else None
+    bounded_fp = device_fingerprint[:255] if device_fingerprint else None
     question = Question(
         public_id=new_uuid(),
         setter_id=setter.id,
@@ -422,9 +425,9 @@ def create_question(
         duplicate_flag_status=dup_flag_status,
         duplicate_flag_details_json=dup_flag_details,
         author_user_id=setter.id,
-        acting_session_id=session_id,
-        source_ip=source_ip,
-        device_fingerprint=device_fingerprint,
+        acting_session_id=bounded_session_id,
+        source_ip=bounded_ip,
+        device_fingerprint=bounded_fp,
         created_via=CreatedVia.SETTER,
         created_at=now,
         updated_at=now,
@@ -444,9 +447,9 @@ def create_question(
         paper_id=None,
         action=QuestionEditAction.INSERT,
         author_user_id=setter.id,
-        acting_session_id=session_id,
-        source_ip=source_ip,
-        device_fingerprint=device_fingerprint,
+        acting_session_id=bounded_session_id,
+        source_ip=bounded_ip,
+        device_fingerprint=bounded_fp,
         created_via=CreatedVia.SETTER,
         created_at=now,
     )
