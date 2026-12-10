@@ -96,6 +96,11 @@ class Settings:
     anomaly_setter_lookback_days: int = 7
     anomaly_burst_max_additions: int = 5
     anomaly_burst_window_seconds: int = 600
+    leak_near_match_threshold: float = 0.65
+    evidence_storage_dir: str = ""
+    evidence_max_bytes: int = 10 * 1024 * 1024
+    investigation_max_per_window: int = 20
+    investigation_window_seconds: int = 300
 
 
 @dataclass(frozen=True)
@@ -245,6 +250,21 @@ def get_settings() -> Settings:
     anomaly_burst_window_seconds = max(
         10, int(os.getenv("ANOMALY_BURST_WINDOW_SECONDS", "600"))
     )
+    leak_near_match_threshold = float(os.getenv("LEAK_NEAR_MATCH_THRESHOLD", "0.65"))
+    if not (0.0 < leak_near_match_threshold <= 1.0):
+        raise RuntimeError("LEAK_NEAR_MATCH_THRESHOLD must be in (0.0, 1.0]")
+    evidence_storage_dir = os.getenv(
+        "EVIDENCE_STORAGE_DIR", str(backend_root / "storage" / "evidence")
+    ).strip()
+    evidence_max_bytes = max(
+        1024, int(os.getenv("EVIDENCE_MAX_BYTES", str(10 * 1024 * 1024)))
+    )
+    investigation_max_per_window = max(
+        1, int(os.getenv("INVESTIGATION_MAX_PER_WINDOW", "20"))
+    )
+    investigation_window_seconds = max(
+        10, int(os.getenv("INVESTIGATION_WINDOW_SECONDS", "300"))
+    )
 
     return Settings(
         database_url=database_url,
@@ -298,6 +318,11 @@ def get_settings() -> Settings:
         anomaly_setter_lookback_days=anomaly_setter_lookback_days,
         anomaly_burst_max_additions=anomaly_burst_max_additions,
         anomaly_burst_window_seconds=anomaly_burst_window_seconds,
+        leak_near_match_threshold=leak_near_match_threshold,
+        evidence_storage_dir=evidence_storage_dir,
+        evidence_max_bytes=evidence_max_bytes,
+        investigation_max_per_window=investigation_max_per_window,
+        investigation_window_seconds=investigation_window_seconds,
     )
 
 

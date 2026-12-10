@@ -107,6 +107,31 @@ class QuestionEditAction(str, enum.Enum):
 class StepupScopeType(str, enum.Enum):
     PAPER = "PAPER"
     PAPER_CAP = "PAPER_CAP"
+    INVESTIGATION = "INVESTIGATION"
+
+
+class InvestigationStatus(str, enum.Enum):
+    NEW = "NEW"
+    NEEDS_INVESTIGATION = "NEEDS_INVESTIGATION"
+    UNDER_INVESTIGATION = "UNDER_INVESTIGATION"
+    SUSPECTED_SOURCE_IDENTIFIED = "SUSPECTED_SOURCE_IDENTIFIED"
+    INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
+    FALSE_ALARM = "FALSE_ALARM"
+    RESOLVED = "RESOLVED"
+
+
+class InvestigationConfidence(str, enum.Enum):
+    LOW = "LOW"
+    MEDIUM = "MEDIUM"
+    HIGH = "HIGH"
+
+
+class EvidenceType(str, enum.Enum):
+    SUSPECTED_TEXT = "SUSPECTED_TEXT"
+    SCREENSHOT = "SCREENSHOT"
+    DOCUMENT = "DOCUMENT"
+    EXTERNAL_REFERENCE = "EXTERNAL_REFERENCE"
+    NOTE = "NOTE"
 
 
 class DistributionStatus(str, enum.Enum):
@@ -1918,6 +1943,7 @@ class AdminEditToken(Base):
     paper_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("papers.id", ondelete="CASCADE"), nullable=True, index=True
     )
+    target_ref: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     source_ip: Mapped[str] = mapped_column(String(64), nullable=False)
     device_fingerprint: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -2000,3 +2026,242 @@ class SystemSecuritySetting(Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
 
     updater: Mapped["User | None"] = relationship()
+
+
+class QuestionVersionFingerprint(Base):
+    """NFKC normalized SHA-256 hash per newly saved question version (null/missing for legacy saves)."""
+
+    __tablename__ = "question_version_fingerprints"
+    __table_args__ = (
+        UniqueConstraint("question_id", "version_number", name="uq_q_version_fp"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    question_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("questions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    normalized_text_sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    normalized_full_sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    edit_history_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("question_edit_history.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+
+    question: Mapped["Question"] = relationship()
+    edit_history: Mapped["QuestionEditHistory | None"] = relationship()
+
+
+class LeakInvestigationCase(Base):
+    """Admin-only forensic leak investigation case (never declares guilt or unlocks papers)."""
+
+    __tablename__ = "leak_investigation_cases"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    case_reference: Mapped[str] = mapped_column(
+        String(32), unique=True, nullable=False, index=True
+    )
+    leak_report_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("leak_reports.id", ondelete="RESTRICT"), unique=True, nullable=True
+    )
+    primary_question_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("questions.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    primary_paper_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("papers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    status: Mapped[InvestigationStatus] = mapped_column(
+        SAEnum(InvestigationStatus, name="investigation_status"),
+        default=InvestigationStatus.NEW,
+        nullable=False,
+        index=True,
+    )
+    suspected_source: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    confidence: Mapped[InvestigationConfidence | None] = mapped_column(
+        SAEnum(InvestigationConfidence, name="investigation_confidence"), nullable=True
+    )
+    opened_via: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    opened_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False, index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+    leak_report: Mapped["LeakReport | None"] = relationship()
+    primary_question: Mapped["Question | None"] = relationship(
+        foreign_keys=[primary_question_id]
+    )
+    primary_paper: Mapped["Paper | None"] = relationship(foreign_keys=[primary_paper_id])
+    opener: Mapped["User | None"] = relationship(foreign_keys=[opened_by])
+
+
+class LeakInvestigationMatch(Base):
+    """Detected question & variant indicators (references & scores only; zero question text)."""
+
+    __tablename__ = "leak_investigation_matches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    case_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("leak_investigation_cases.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    question_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("questions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version_fingerprint_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("question_version_fingerprints.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    match_method: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    similarity_score: Mapped[float] = mapped_column(Float, nullable=False)
+    threshold_used: Mapped[float] = mapped_column(Float, nullable=False)
+    candidate_match_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    candidate_pool_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    matched_candidate_refs_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    indicator_label: Mapped[str] = mapped_column(
+        String(64), default="SUSPECTED_SOURCE", nullable=False
+    )
+    created_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    case: Mapped["LeakInvestigationCase"] = relationship()
+    question: Mapped["Question"] = relationship()
+    version_fingerprint: Mapped["QuestionVersionFingerprint | None"] = relationship()
+    creator: Mapped["User"] = relationship()
+
+
+class LeakInvestigationEvidence(Base):
+    """Append-only encrypted/hashed investigation evidence records (never editable or deletable)."""
+
+    __tablename__ = "leak_investigation_evidence"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    case_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("leak_investigation_cases.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    evidence_type: Mapped[EvidenceType] = mapped_column(
+        SAEnum(EvidenceType, name="evidence_type"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    original_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    storage_rel_path: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    mime_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sha256_hex: Mapped[str] = mapped_column(String(64), nullable=False)
+    external_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    uploaded_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    case: Mapped["LeakInvestigationCase"] = relationship()
+    uploader: Mapped["User"] = relationship()
+
+
+class LeakInvestigationNote(Base):
+    """Append-only investigator findings, supporting/contradicting notes."""
+
+    __tablename__ = "leak_investigation_notes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    case_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("leak_investigation_cases.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    note_kind: Mapped[str] = mapped_column(String(32), default="GENERAL", nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    confidence: Mapped[InvestigationConfidence | None] = mapped_column(
+        SAEnum(InvestigationConfidence, name="investigation_confidence"), nullable=True
+    )
+    author_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    case: Mapped["LeakInvestigationCase"] = relationship()
+    author: Mapped["User"] = relationship()
+
+
+class LeakInvestigationStatusHistory(Base):
+    """Append-only state transition ledger for leak investigation cases."""
+
+    __tablename__ = "leak_investigation_status_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    case_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("leak_investigation_cases.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    from_status: Mapped[InvestigationStatus | None] = mapped_column(
+        SAEnum(InvestigationStatus, name="investigation_status"), nullable=True
+    )
+    to_status: Mapped[InvestigationStatus] = mapped_column(
+        SAEnum(InvestigationStatus, name="investigation_status"), nullable=False
+    )
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    changed_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    changed_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    case: Mapped["LeakInvestigationCase"] = relationship()
+    actor: Mapped["User | None"] = relationship()
+
+
+class InvestigationRateCounter(Base):
+    """Fixed-window rate limit counter for detection queries and evidence uploads."""
+
+    __tablename__ = "investigation_rate_counters"
+    __table_args__ = (
+        UniqueConstraint("scope_type", "scope_key", name="uq_inv_rate_scope"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    scope_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    scope_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    window_started_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
