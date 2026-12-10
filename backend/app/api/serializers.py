@@ -8,6 +8,7 @@ import math
 from fastapi import HTTPException, status
 
 from app.models import (
+    ExamCentre,
     GenerationConfig,
     Job,
     KeyReleaseSession,
@@ -17,6 +18,7 @@ from app.models import (
     Question,
     User,
 )
+from app.schemas.centres import ExamCentreDetailOut, ExamCentreOut
 from app.schemas.batch import (
     AbilityFairnessOut,
     BatchPaperQuestionOut,
@@ -168,6 +170,44 @@ def to_key_session_out(
         created_at=session_obj.created_at,
         authorized_at=session_obj.authorized_at,
         released_at=session_obj.released_at,
+    )
+
+
+def to_exam_centre_out(
+    centre: ExamCentre, active_assignment_count: int = 0
+) -> ExamCentreOut:
+    """Serialize an ExamCentre using opaque public_id (no internal DB IDs)."""
+    return ExamCentreOut(
+        public_id=centre.public_id,
+        centre_code=centre.centre_code,
+        name=centre.name,
+        address=centre.address,
+        city=centre.city,
+        state=centre.state,
+        country=centre.country,
+        postal_code=centre.postal_code,
+        contact_person=centre.contact_person,
+        contact_email=centre.contact_email,
+        contact_phone=centre.contact_phone,
+        is_active=centre.is_active,
+        active_assignment_count=active_assignment_count,
+        created_at=centre.created_at,
+        updated_at=centre.updated_at,
+        created_by_username=centre.creator.username if centre.creator else None,
+        updated_by_username=centre.updater.username if centre.updater else None,
+    )
+
+
+def to_exam_centre_detail_out(
+    centre: ExamCentre, assignment_status_counts: dict[str, int]
+) -> ExamCentreDetailOut:
+    active_count = sum(
+        assignment_status_counts.get(s, 0) for s in ("DRAFT", "SCHEDULED", "ACTIVE")
+    )
+    base = to_exam_centre_out(centre, active_assignment_count=active_count)
+    return ExamCentreDetailOut(
+        **base.model_dump(),
+        assignment_status_counts=assignment_status_counts,
     )
 
 

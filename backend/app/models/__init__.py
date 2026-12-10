@@ -1,10 +1,14 @@
 """SQLAlchemy ORM models and enums."""
 
 from app.models.entities import (
+    AssignmentStatus,
+    AssignmentStatusHistory,
     AuditLog,
+    CentreExamAssignment,
     Difficulty,
     DistributionStatus,
     ExamCentre,
+    ExamSession,
     GenerationConfig,
     Job,
     JobStatus,
@@ -25,10 +29,14 @@ from app.models.entities import (
 )
 
 __all__ = [
+    "AssignmentStatus",
+    "AssignmentStatusHistory",
     "AuditLog",
+    "CentreExamAssignment",
     "Difficulty",
     "DistributionStatus",
     "ExamCentre",
+    "ExamSession",
     "GenerationConfig",
     "Job",
     "JobStatus",

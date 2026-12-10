@@ -137,76 +137,7 @@ def get_custodian_roster(db: Session) -> tuple[MasterKeyConfig | None, list[KeyC
 
 
 def list_exam_centres(db: Session) -> list[ExamCentre]:
-    return list(db.scalars(select(ExamCentre).order_by(ExamCentre.code.asc())).all())
-
-
-def create_exam_centre(
-    db: Session, *, code: str, name: str, location: str, actor: User
-) -> ExamCentre:
-    cleaned_code = code.strip().upper()
-    existing = db.scalar(select(ExamCentre.id).where(ExamCentre.code == cleaned_code))
-    if existing is not None:
-        raise DuplicateResourceError(f"Exam centre code '{cleaned_code}' already exists")
-
-    centre = ExamCentre(
-        code=cleaned_code,
-        name=name.strip(),
-        location=location.strip(),
-        is_active=True,
-        created_at=utc_now(),
-    )
-    db.add(centre)
-    try:
-        db.flush()
-    except IntegrityError as exc:
-        db.rollback()
-        raise DuplicateResourceError("Exam centre code already exists") from exc
-
-    record_audit_event(
-        db,
-        event_type="CENTRE_CREATED",
-        actor_user_id=actor.id,
-        actor_username=actor.username,
-        target_type="CENTRE",
-        target_ref=centre.code,
-        details={"name": centre.name, "location": centre.location},
-    )
-    db.commit()
-    db.refresh(centre)
-    return centre
-
-
-def update_exam_centre(
-    db: Session,
-    *,
-    code: str,
-    actor: User,
-    name: str | None = None,
-    location: str | None = None,
-    is_active: bool | None = None,
-) -> ExamCentre:
-    centre = db.scalar(select(ExamCentre).where(ExamCentre.code == code.strip().upper()))
-    if centre is None:
-        raise NotFoundError("Exam centre not found")
-    if name is not None:
-        centre.name = " ".join(name.strip().split())
-    if location is not None:
-        centre.location = " ".join(location.strip().split())
-    if is_active is not None:
-        centre.is_active = is_active
-
-    record_audit_event(
-        db,
-        event_type="CENTRE_UPDATED",
-        actor_user_id=actor.id,
-        actor_username=actor.username,
-        target_type="CENTRE",
-        target_ref=centre.code,
-        details={"is_active": centre.is_active},
-    )
-    db.commit()
-    db.refresh(centre)
-    return centre
+    return list(db.scalars(select(ExamCentre).order_by(ExamCentre.centre_code.asc())).all())
 
 
 def seal_paper_for_centre(
@@ -232,7 +163,7 @@ def seal_paper_for_centre(
         raise NotFoundError("Paper not found")
 
     centre = db.scalar(
-        select(ExamCentre).where(ExamCentre.code == centre_code.strip().upper())
+        select(ExamCentre).where(ExamCentre.centre_code == centre_code.strip().upper())
     )
     if centre is None:
         raise NotFoundError("Exam centre not found")

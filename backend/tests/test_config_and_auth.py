@@ -125,7 +125,7 @@ def test_setter_cannot_access_any_admin_endpoint(client, test_env) -> None:
         ("GET", "/api/admin/papers/1"),
         ("POST", "/api/admin/papers/1/verify"),
         ("GET", "/api/admin/centres"),
-        ("POST", "/api/admin/centres", {"code": "C1", "name": "Centre 1", "location": "Loc"}),
+        ("POST", "/api/admin/centres", {"centre_code": "C1", "name": "Centre 1", "address": "10 Main St", "city": "Bengaluru", "state": "Karnataka", "country": "India", "postal_code": "560001", "contact_person": "Coord", "contact_email": "c1@example.com", "contact_phone": "+919876543210"}),
         ("GET", "/api/admin/distributions"),
         ("GET", "/api/admin/key-release/roster"),
         ("GET", "/api/admin/key-release/sessions"),

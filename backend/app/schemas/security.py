@@ -1,49 +1,12 @@
-"""Schemas for exam centres, AES-GCM distribution, Shamir 3-of-5 release, and audit logs."""
+"""Schemas for AES-GCM distribution, Shamir 3-of-5 release, and audit logs."""
 
 from __future__ import annotations
 
-import re
 from datetime import datetime
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
 from app.models import DistributionStatus, KeySessionStatus
-
-
-class ExamCentreCreateRequest(BaseModel):
-    code: str = Field(min_length=2, max_length=32)
-    name: str = Field(min_length=3, max_length=160)
-    location: str = Field(min_length=2, max_length=200)
-
-    @field_validator("code")
-    @classmethod
-    def validate_code(cls, value: str) -> str:
-        cleaned = value.strip().upper()
-        if not re.fullmatch(r"[A-Z0-9_-]{2,32}", cleaned):
-            raise ValueError("Centre code must use 2-32 alphanumeric, '-', or '_' characters")
-        return cleaned
-
-    @field_validator("name", "location")
-    @classmethod
-    def validate_non_empty(cls, value: str) -> str:
-        cleaned = " ".join(value.strip().split())
-        if len(cleaned) < 2:
-            raise ValueError("Field must contain at least 2 non-whitespace characters")
-        return cleaned
-
-
-class ExamCentreUpdateRequest(BaseModel):
-    name: str | None = Field(default=None, min_length=3, max_length=160)
-    location: str | None = Field(default=None, min_length=2, max_length=200)
-    is_active: bool | None = None
-
-
-class ExamCentreOut(BaseModel):
-    code: str
-    name: str
-    location: str
-    is_active: bool
-    created_at: datetime
 
 
 class PaperDistributionCreateRequest(BaseModel):

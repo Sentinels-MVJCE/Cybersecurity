@@ -45,7 +45,18 @@ def test_admin_3_of_5_key_release_blocks_1_or_2_shares_and_impersonation(
 
     centre = client.post(
         "/api/admin/centres",
-        json={"code": "CTR-WEST", "name": "West Exam Centre", "location": "Mysuru"},
+        json={
+            "centre_code": "CTR-WEST",
+            "name": "West Exam Centre",
+            "address": "45 Palace Road",
+            "city": "Mysuru",
+            "state": "Karnataka",
+            "country": "India",
+            "postal_code": "570001",
+            "contact_person": "West Coordinator",
+            "contact_email": "west@exam-centre.example",
+            "contact_phone": "+918212345678",
+        },
     )
     assert centre.status_code == 201
 

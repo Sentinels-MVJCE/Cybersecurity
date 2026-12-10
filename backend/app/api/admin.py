@@ -54,9 +54,6 @@ from app.schemas.question import (
 )
 from app.schemas.security import (
     AuditLogOut,
-    ExamCentreCreateRequest,
-    ExamCentreOut,
-    ExamCentreUpdateRequest,
     KeyCustodianRosterOut,
     KeyCustodianSummaryOut,
     KeyReleaseSessionCreateRequest,
@@ -562,74 +559,7 @@ def verify_batch_paper_integrity(
         raise handle_service_error(exc) from exc
 
 
-# --- Examination Centres & Envelope-Encrypted Distribution ---
-
-
-@router.get("/centres", response_model=list[ExamCentreOut])
-def list_centres(db: Session = Depends(get_db)) -> list[ExamCentreOut]:
-    centres = key_release_service.list_exam_centres(db)
-    return [
-        ExamCentreOut(
-            code=c.code,
-            name=c.name,
-            location=c.location,
-            is_active=c.is_active,
-            created_at=c.created_at,
-        )
-        for c in centres
-    ]
-
-
-@router.post("/centres", response_model=ExamCentreOut, status_code=status.HTTP_201_CREATED)
-def create_centre(
-    payload: ExamCentreCreateRequest,
-    current_admin: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-) -> ExamCentreOut:
-    try:
-        c = key_release_service.create_exam_centre(
-            db,
-            code=payload.code,
-            name=payload.name,
-            location=payload.location,
-            actor=current_admin,
-        )
-        return ExamCentreOut(
-            code=c.code,
-            name=c.name,
-            location=c.location,
-            is_active=c.is_active,
-            created_at=c.created_at,
-        )
-    except ServiceError as exc:
-        raise handle_service_error(exc) from exc
-
-
-@router.patch("/centres/{code}", response_model=ExamCentreOut)
-def update_centre(
-    code: str,
-    payload: ExamCentreUpdateRequest,
-    current_admin: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-) -> ExamCentreOut:
-    try:
-        c = key_release_service.update_exam_centre(
-            db,
-            code=code,
-            actor=current_admin,
-            name=payload.name,
-            location=payload.location,
-            is_active=payload.is_active,
-        )
-        return ExamCentreOut(
-            code=c.code,
-            name=c.name,
-            location=c.location,
-            is_active=c.is_active,
-            created_at=c.created_at,
-        )
-    except ServiceError as exc:
-        raise handle_service_error(exc) from exc
+# --- Envelope-Encrypted Distribution (Centres managed in app.api.centres) ---
 
 
 @router.get("/distributions", response_model=list[PaperDistributionOut])

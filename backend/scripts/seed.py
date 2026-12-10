@@ -312,17 +312,43 @@ def _get_or_create_topic(db: Session, name: str, actor_id: int) -> Topic:
 
 
 def _get_or_create_centre(
-    db: Session, *, code: str, name: str, location: str
+    db: Session,
+    *,
+    centre_code: str,
+    name: str,
+    address: str,
+    city: str,
+    state: str,
+    country: str,
+    postal_code: str,
+    contact_person: str,
+    contact_email: str,
+    contact_phone: str,
+    actor_id: int,
 ) -> ExamCentre:
-    existing = db.scalar(select(ExamCentre).where(ExamCentre.code == code))
+    existing = db.scalar(
+        select(ExamCentre).where(ExamCentre.centre_code == centre_code)
+    )
     if existing is not None:
         return existing
+    now = utc_now()
     centre = ExamCentre(
-        code=code,
+        public_id=new_uuid(),
+        centre_code=centre_code,
         name=name,
-        location=location,
+        address=address,
+        city=city,
+        state=state,
+        country=country,
+        postal_code=postal_code,
+        contact_person=contact_person,
+        contact_email=contact_email,
+        contact_phone=contact_phone,
         is_active=True,
-        created_at=utc_now(),
+        created_at=now,
+        updated_at=now,
+        created_by=actor_id,
+        updated_by=actor_id,
     )
     db.add(centre)
     db.flush()
@@ -373,10 +399,32 @@ def seed_database(
     setter_map = {"setter1": setter1, "setter2": setter2}
 
     _get_or_create_centre(
-        db, code="CTR-NORTH", name="North Zone Exam Centre", location="Bengaluru North"
+        db,
+        centre_code="CTR-NORTH",
+        name="North Zone Exam Centre",
+        address="100 Hebbal Outer Ring Road",
+        city="Bengaluru",
+        state="Karnataka",
+        country="India",
+        postal_code="560024",
+        contact_person="North Coordinator",
+        contact_email="ctr-north@exam-centre.example",
+        contact_phone="+918023456701",
+        actor_id=primary_admin.id,
     )
     _get_or_create_centre(
-        db, code="CTR-SOUTH", name="South Zone Exam Centre", location="Bengaluru South"
+        db,
+        centre_code="CTR-SOUTH",
+        name="South Zone Exam Centre",
+        address="200 Electronic City Phase 1",
+        city="Bengaluru",
+        state="Karnataka",
+        country="India",
+        postal_code="560100",
+        contact_person="South Coordinator",
+        contact_email="ctr-south@exam-centre.example",
+        contact_phone="+918023456702",
+        actor_id=primary_admin.id,
     )
 
     created_questions = 0

@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import enum
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from sqlalchemy import (
     Boolean,
+    Date,
     DateTime,
     Enum as SAEnum,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     TypeDecorator,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -89,6 +92,15 @@ class JobStatus(str, enum.Enum):
     SUCCESS = "SUCCESS"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
+
+
+class AssignmentStatus(str, enum.Enum):
+    DRAFT = "DRAFT"
+    SCHEDULED = "SCHEDULED"
+    ACTIVE = "ACTIVE"
+    COMPLETED = "COMPLETED"
+    CANCELLED = "CANCELLED"
+    REVOKED = "REVOKED"
 
 
 class User(Base):
@@ -397,13 +409,181 @@ class ExamCentre(Base):
     __tablename__ = "exam_centres"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    centre_code: Mapped[str] = mapped_column(
+        String(32), unique=True, nullable=False, index=True
+    )
     name: Mapped[str] = mapped_column(String(160), nullable=False)
-    location: Mapped[str] = mapped_column(String(200), nullable=False)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    address: Mapped[str] = mapped_column(String(255), nullable=False)
+    city: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    state: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    country: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    postal_code: Mapped[str] = mapped_column(String(20), nullable=False)
+    contact_person: Mapped[str] = mapped_column(String(120), nullable=False)
+    contact_email: Mapped[str] = mapped_column(String(254), nullable=False)
+    contact_phone: Mapped[str] = mapped_column(String(32), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utc_now, nullable=False
     )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
+    )
+    created_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    creator: Mapped["User | None"] = relationship(foreign_keys=[created_by])
+    updater: Mapped["User | None"] = relationship(foreign_keys=[updated_by])
+    assignments: Mapped[list["CentreExamAssignment"]] = relationship(
+        back_populates="centre"
+    )
+
+    @property
+    def code(self) -> str:
+        """Backward-compatible alias for centre_code."""
+        return self.centre_code
+
+
+class ExamSession(Base):
+    __tablename__ = "exam_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
+    exam_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    start_utc: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, index=True)
+    end_utc: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    timezone: Mapped[str] = mapped_column(String(64), nullable=False)
+    duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    updated_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+    creator: Mapped["User"] = relationship(foreign_keys=[created_by])
+    updater: Mapped["User | None"] = relationship(foreign_keys=[updated_by])
+    assignments: Mapped[list["CentreExamAssignment"]] = relationship(
+        back_populates="exam_session",
+        order_by="CentreExamAssignment.id",
+    )
+
+
+class CentreExamAssignment(Base):
+    __tablename__ = "centre_exam_assignments"
+    __table_args__ = (
+        Index(
+            "ix_uq_active_assignment_session_paper_centre",
+            "exam_session_id",
+            "paper_id",
+            "centre_id",
+            unique=True,
+            sqlite_where=text("status IN ('DRAFT', 'SCHEDULED', 'ACTIVE')"),
+            postgresql_where=text("status IN ('DRAFT', 'SCHEDULED', 'ACTIVE')"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    exam_session_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_sessions.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    batch_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("paper_batches.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    paper_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("papers.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    centre_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_centres.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    status: Mapped[AssignmentStatus] = mapped_column(
+        SAEnum(AssignmentStatus, name="assignment_status"),
+        default=AssignmentStatus.DRAFT,
+        nullable=False,
+        index=True,
+    )
+    release_policy_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    paper_content_hash_snapshot: Mapped[str] = mapped_column(String(64), nullable=False)
+    manifest_hash_snapshot: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    updated_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    revoked_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    revoke_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+    exam_session: Mapped["ExamSession"] = relationship(back_populates="assignments")
+    batch: Mapped["PaperBatch"] = relationship()
+    paper: Mapped["Paper"] = relationship()
+    centre: Mapped["ExamCentre"] = relationship(back_populates="assignments")
+    creator: Mapped["User"] = relationship(foreign_keys=[created_by])
+    updater: Mapped["User | None"] = relationship(foreign_keys=[updated_by])
+    revoker: Mapped["User | None"] = relationship(foreign_keys=[revoked_by])
+    history: Mapped[list["AssignmentStatusHistory"]] = relationship(
+        back_populates="assignment",
+        order_by="AssignmentStatusHistory.id",
+        cascade="all, delete-orphan",
+    )
+
+
+class AssignmentStatusHistory(Base):
+    __tablename__ = "assignment_status_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    assignment_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("centre_exam_assignments.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    from_status: Mapped[AssignmentStatus | None] = mapped_column(
+        SAEnum(AssignmentStatus, name="assignment_status"),
+        nullable=True,
+    )
+    to_status: Mapped[AssignmentStatus] = mapped_column(
+        SAEnum(AssignmentStatus, name="assignment_status"),
+        nullable=False,
+    )
+    actor_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    actor_username: Mapped[str] = mapped_column(String(64), nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    changed_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    assignment: Mapped["CentreExamAssignment"] = relationship(back_populates="history")
+    actor: Mapped["User | None"] = relationship(foreign_keys=[actor_id])
 
 
 class PaperDistribution(Base):
