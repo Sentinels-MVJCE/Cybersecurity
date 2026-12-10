@@ -1,4 +1,4 @@
-"""SQLAlchemy engine, session factory, and declarative base."""
+"""SQLAlchemy engine, session factory, WAL/busy_timeout configuration, and declarative base."""
 
 from __future__ import annotations
 
@@ -15,16 +15,21 @@ class Base(DeclarativeBase):
 
 
 def create_db_engine(database_url: str) -> Engine:
-    """Create a SQLAlchemy engine with SQLite foreign keys enforced."""
+    """Create a SQLAlchemy engine with SQLite foreign keys, WAL mode, and busy_timeout."""
     is_sqlite = database_url.startswith("sqlite")
-    connect_args = {"check_same_thread": False} if is_sqlite else {}
+    connect_args = {"check_same_thread": False, "timeout": 30} if is_sqlite else {}
     engine = create_engine(database_url, connect_args=connect_args, future=True)
 
     if is_sqlite:
+        is_memory = database_url.endswith(":memory:")
+
         @event.listens_for(engine, "connect")
-        def _set_sqlite_pragma(dbapi_connection, _connection_record) -> None:
+        def _set_sqlite_pragmas(dbapi_connection, _connection_record) -> None:
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            if not is_memory:
+                cursor.execute("PRAGMA journal_mode=WAL")
             cursor.close()
 
     return engine

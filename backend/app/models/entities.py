@@ -10,6 +10,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     Enum as SAEnum,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -82,6 +83,14 @@ class KeySessionStatus(str, enum.Enum):
     EXPIRED = "EXPIRED"
 
 
+class JobStatus(str, enum.Enum):
+    QUEUED = "QUEUED"
+    RUNNING = "RUNNING"
+    SUCCESS = "SUCCESS"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -146,6 +155,8 @@ class Question(Base):
     difficulty: Mapped[Difficulty] = mapped_column(
         SAEnum(Difficulty, name="difficulty_level"), nullable=False
     )
+    # Optional per-question numeric IRT difficulty override (recalibratable from real exam data)
+    difficulty_value: Mapped[float | None] = mapped_column(Float, nullable=True)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     option_a: Mapped[str] = mapped_column(String(500), nullable=False)
     option_b: Mapped[str] = mapped_column(String(500), nullable=False)
@@ -184,10 +195,124 @@ class Question(Base):
     topic: Mapped["Topic"] = relationship(back_populates="questions")
 
 
+class GenerationConfig(Base):
+    __tablename__ = "generation_configs"
+    __table_args__ = (
+        UniqueConstraint("name", "version", name="uq_generation_config_name_version"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    num_papers: Mapped[int] = mapped_column(Integer, nullable=False)
+    questions_per_paper: Mapped[int] = mapped_column(Integer, nullable=False)
+    topic_quotas_json: Mapped[str] = mapped_column(Text, nullable=False)
+    max_per_setter: Mapped[int] = mapped_column(Integer, nullable=False)
+    difficulty_map_json: Mapped[str] = mapped_column(Text, nullable=False)
+    fairness_target_spread: Mapped[float] = mapped_column(Float, nullable=False)
+    max_question_usage: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    usage_cap_buffer: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    max_pairwise_overlap: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    overlap_is_hard: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    creator: Mapped["User"] = relationship()
+
+
+class Job(Base):
+    __tablename__ = "jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    type: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[JobStatus] = mapped_column(
+        SAEnum(JobStatus, name="job_status"),
+        default=JobStatus.QUEUED,
+        nullable=False,
+        index=True,
+    )
+    progress_done: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    progress_total: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    stage_message: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    error_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+    creator: Mapped["User"] = relationship()
+    batch: Mapped["PaperBatch | None"] = relationship(back_populates="job", uselist=False)
+
+
+class PaperBatch(Base):
+    __tablename__ = "paper_batches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    job_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("jobs.id", ondelete="SET NULL"), unique=True, nullable=True
+    )
+    config_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("generation_configs.id", ondelete="RESTRICT"), nullable=False
+    )
+    config_snapshot_json: Mapped[str] = mapped_column(Text, nullable=False)
+    snapshot_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    seed: Mapped[int] = mapped_column(Integer, nullable=False)
+    algorithm_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(
+        String(64), unique=True, nullable=False, index=True
+    )
+    num_papers: Mapped[int] = mapped_column(Integer, nullable=False)
+    questions_per_paper: Mapped[int] = mapped_column(Integer, nullable=False)
+    fairness_report_json: Mapped[str] = mapped_column(Text, nullable=False)
+    overlap_report_json: Mapped[str] = mapped_column(Text, nullable=False)
+    distribution_summary_json: Mapped[str] = mapped_column(Text, nullable=False)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    job: Mapped["Job | None"] = relationship(back_populates="batch")
+    config: Mapped["GenerationConfig"] = relationship()
+    creator: Mapped["User"] = relationship()
+    papers: Mapped[list["Paper"]] = relationship(
+        back_populates="batch",
+        order_by="Paper.paper_index",
+    )
+
+
 class Paper(Base):
     __tablename__ = "papers"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    batch_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("paper_batches.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    paper_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_by: Mapped[int] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
@@ -198,7 +323,21 @@ class Paper(Base):
     manifest_json: Mapped[str] = mapped_column(Text, nullable=False)
     fingerprint_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
 
+    # Phase 2 split canonical manifests & full content fingerprint + optional AES-256-GCM sealing
+    manifest_content_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    manifest_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    manifest_metadata_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    paper_content_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    paper_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_encrypted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    encrypted_ephemeral_pub_b64: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    encrypted_wrapped_dek_b64: Mapped[str | None] = mapped_column(Text, nullable=True)
+    encrypted_wrap_nonce_b64: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    encrypted_payload_b64: Mapped[str | None] = mapped_column(Text, nullable=True)
+    encrypted_payload_nonce_b64: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
     creator: Mapped["User"] = relationship()
+    batch: Mapped["PaperBatch | None"] = relationship(back_populates="papers")
     paper_questions: Mapped[list["PaperQuestion"]] = relationship(
         back_populates="paper",
         order_by="PaperQuestion.position",
