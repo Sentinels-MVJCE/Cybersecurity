@@ -62,6 +62,8 @@ export interface SetterQuestion {
   status: QuestionStatus;
   rejection_reason: string | null;
   replaces_question_public_id?: string | null;
+  recovery_case_public_id?: string | null;
+  replacement_workflow_status?: string | null;
   security_status?: QuestionSecurityStatus;
   security_restriction_message?: string | null;
   created_at: string;
@@ -96,6 +98,8 @@ export interface Question {
   rejection_reason: string | null;
   replaces_question_id?: number | null;
   replaces_question_public_id?: string | null;
+  recovery_case_public_id?: string | null;
+  replacement_workflow_status?: string | null;
   security_status?: QuestionSecurityStatus;
   quarantined_at?: string | null;
   quarantine_reason?: string | null;
@@ -129,6 +133,7 @@ export interface QuestionPayload {
   option_d: string;
   correct_option: CorrectOption;
   replaces_question_public_id?: string;
+  recovery_case_public_id?: string;
 }
 
 export interface PaperQuestionItem {
@@ -1392,4 +1397,113 @@ export interface CompromisedQuestionDetail extends CompromisedQuestionSummary {
   replacements: ReplacementLinkItem[];
   related_audit_events: Array<Record<string, unknown>>;
   quarantine_limitation_notice: string;
+}
+
+export type RecoveryStatus =
+  | "RECOVERY_REQUIRED"
+  | "AWAITING_REPLACEMENT"
+  | "PENDING_APPROVAL"
+  | "REPLACEMENT_REJECTED"
+  | "APPROVED_AWAITING_REGENERATION"
+  | "REGENERATION_FAILED"
+  | "VALIDATED_AWAITING_PACKAGING"
+  | "READY_FOR_RELEASE"
+  | "RECOVERED";
+
+export type ActiveExamRecoveryPolicy =
+  | "RESTART_REQUIRED"
+  | "RESUME_FROM_CHECKPOINT"
+  | "MANUAL_ADMIN_DECISION";
+
+export interface SetterReplacementRequest {
+  public_id: string;
+  recovery_case_public_id: string;
+  recovery_case_reference: string;
+  compromised_question_public_id: string;
+  topic_id: number;
+  topic_name: string;
+  required_difficulty: Difficulty;
+  note: string | null;
+  status: string;
+  created_at: string;
+  fulfilled_at: string | null;
+}
+
+export interface RecoveryOverview {
+  total: number;
+  recovery_required: number;
+  awaiting_replacement: number;
+  pending_approval: number;
+  rejected_replacements: number;
+  awaiting_regeneration: number;
+  regeneration_failures: number;
+  awaiting_packaging: number;
+  ready_for_release: number;
+  recovered: number;
+}
+
+export interface RecoveryCaseSummary {
+  public_id: string;
+  case_reference: string;
+  investigation_public_id: string | null;
+  investigation_reference: string | null;
+  compromised_question_public_id: string;
+  compromised_question_version: number | null;
+  compromised_question_security_status: string;
+  topic_id: number;
+  topic_name: string;
+  difficulty: string;
+  original_setter_username: string;
+  affected_paper_public_id: string;
+  affected_paper_version: number;
+  regenerated_paper_public_id: string | null;
+  regenerated_paper_version: number | null;
+  approved_replacement_public_id: string | null;
+  assigned_admin_username: string | null;
+  recovery_status: RecoveryStatus;
+  active_exam_policy: ActiveExamRecoveryPolicy;
+  policy_reason: string | null;
+  validation_passed: boolean | null;
+  failure_reason: string | null;
+  affected_assignments_count: number;
+  package_statuses: string[];
+  latest_release_public_id: string | null;
+  created_at: string;
+  updated_at: string;
+  recovered_at: string | null;
+}
+
+export interface RecoveryHistoryItem {
+  public_id: string;
+  from_status: string | null;
+  to_status: string;
+  actor_username: string;
+  reason: string | null;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface RecoveryCaseDetail extends RecoveryCaseSummary {
+  validation_report: Record<string, unknown> | null;
+  affected_assignments: Array<Record<string, unknown>>;
+  package_snapshots: Array<Record<string, unknown>>;
+  candidate_replacements: Array<{
+    public_id: string;
+    setter_username: string;
+    topic_name: string;
+    difficulty: string;
+    status: QuestionStatus;
+    security_status: QuestionSecurityStatus;
+    duplicate_flag_status: string;
+    rejection_reason: string | null;
+    created_at: string;
+  }>;
+  setter_requests: SetterReplacementRequest[];
+  history: RecoveryHistoryItem[];
+  audit_events: Array<{
+    event_type: string;
+    actor_username: string;
+    details: Record<string, unknown>;
+    created_at: string;
+  }>;
 }

@@ -1551,3 +1551,126 @@ export function rejectCompromisedReplacement(
     }
   );
 }
+
+// --- Task 7: Replacement Question & Examination Recovery Workflow ---
+
+export function fetchSetterReplacementRequests(): Promise<
+  import("./types").SetterReplacementRequest[]
+> {
+  return request<import("./types").SetterReplacementRequest[]>(
+    "/api/questions/replacement-requests"
+  );
+}
+
+export function submitReplacementQuestion(
+  payload: QuestionPayload
+): Promise<SetterQuestion> {
+  return request<SetterQuestion>("/api/questions/replacements", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchRecoveryOverview(): Promise<import("./types").RecoveryOverview> {
+  return request<import("./types").RecoveryOverview>("/api/admin/recovery-cases/overview");
+}
+
+export function fetchRecoveryCases(
+  status?: import("./types").RecoveryStatus | ""
+): Promise<import("./types").RecoveryCaseSummary[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+  return request<import("./types").RecoveryCaseSummary[]>(
+    `/api/admin/recovery-cases${qs}`
+  );
+}
+
+export function fetchRecoveryCaseDetail(
+  casePublicId: string
+): Promise<import("./types").RecoveryCaseDetail> {
+  return request<import("./types").RecoveryCaseDetail>(
+    `/api/admin/recovery-cases/${encodeURIComponent(casePublicId)}`
+  );
+}
+
+export function requestRecoveryReplacement(
+  casePublicId: string,
+  payload: { setter_username?: string; note?: string }
+): Promise<import("./types").SetterReplacementRequest> {
+  return request<import("./types").SetterReplacementRequest>(
+    `/api/admin/recovery-cases/${encodeURIComponent(casePublicId)}/request-replacement`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function approveRecoveryReplacement(
+  casePublicId: string,
+  replacementPublicId: string,
+  reason: string,
+  editToken: string
+): Promise<import("./types").RecoveryCaseDetail> {
+  return request<import("./types").RecoveryCaseDetail>(
+    `/api/admin/recovery-cases/${encodeURIComponent(casePublicId)}/approve-replacement`,
+    {
+      method: "POST",
+      headers: { "X-Admin-Edit-Token": editToken },
+      body: JSON.stringify({
+        replacement_public_id: replacementPublicId,
+        reason,
+      }),
+    }
+  );
+}
+
+export function rejectRecoveryReplacement(
+  casePublicId: string,
+  replacementPublicId: string,
+  reason: string,
+  editToken: string
+): Promise<import("./types").RecoveryCaseDetail> {
+  return request<import("./types").RecoveryCaseDetail>(
+    `/api/admin/recovery-cases/${encodeURIComponent(casePublicId)}/reject-replacement`,
+    {
+      method: "POST",
+      headers: { "X-Admin-Edit-Token": editToken },
+      body: JSON.stringify({
+        replacement_public_id: replacementPublicId,
+        reason,
+      }),
+    }
+  );
+}
+
+export function regenerateRecoveryPaper(
+  casePublicId: string,
+  editToken: string
+): Promise<import("./types").RecoveryCaseDetail> {
+  return request<import("./types").RecoveryCaseDetail>(
+    `/api/admin/recovery-cases/${encodeURIComponent(casePublicId)}/regenerate`,
+    {
+      method: "POST",
+      headers: { "X-Admin-Edit-Token": editToken },
+    }
+  );
+}
+
+export function packageAndPrepareRecovery(
+  casePublicId: string,
+  activeExamPolicy: import("./types").ActiveExamRecoveryPolicy,
+  reason: string,
+  editToken: string
+): Promise<import("./types").RecoveryCaseDetail> {
+  return request<import("./types").RecoveryCaseDetail>(
+    `/api/admin/recovery-cases/${encodeURIComponent(casePublicId)}/package-and-prepare`,
+    {
+      method: "POST",
+      headers: { "X-Admin-Edit-Token": editToken },
+      body: JSON.stringify({
+        active_exam_policy: activeExamPolicy,
+        reason,
+      }),
+    }
+  );
+}

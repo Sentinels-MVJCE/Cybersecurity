@@ -6,6 +6,7 @@ import {
   createTopic,
   fetchSetterQuestion,
   fetchTopics,
+  submitReplacementQuestion,
   updateSetterQuestion,
 } from "../api/client";
 import type { CorrectOption, Difficulty, Topic } from "../api/types";
@@ -13,6 +14,9 @@ import type { CorrectOption, Difficulty, Topic } from "../api/types";
 interface EditLocationState {
   questionRef?: string;
   replacesQuestionPublicId?: string;
+  recoveryCasePublicId?: string;
+  presetTopicId?: number;
+  presetDifficulty?: Difficulty;
 }
 
 export function QuestionSubmissionPage() {
@@ -23,8 +27,12 @@ export function QuestionSubmissionPage() {
   const navigate = useNavigate();
 
   const [topics, setTopics] = useState<Topic[]>([]);
-  const [topicId, setTopicId] = useState<string>("");
-  const [difficulty, setDifficulty] = useState<Difficulty>("MEDIUM");
+  const [topicId, setTopicId] = useState<string>(
+    state?.presetTopicId ? String(state.presetTopicId) : ""
+  );
+  const [difficulty, setDifficulty] = useState<Difficulty>(
+    state?.presetDifficulty ?? "MEDIUM"
+  );
   const [text, setText] = useState("");
   const [optionA, setOptionA] = useState("");
   const [optionB, setOptionB] = useState("");
@@ -33,6 +41,9 @@ export function QuestionSubmissionPage() {
   const [correctOption, setCorrectOption] = useState<CorrectOption>("A");
   const [replacesQuestionPublicId, setReplacesQuestionPublicId] = useState<string>(
     state?.replacesQuestionPublicId ?? ""
+  );
+  const [recoveryCasePublicId, setRecoveryCasePublicId] = useState<string>(
+    state?.recoveryCasePublicId ?? ""
   );
 
   // Inline topic creation state
@@ -57,7 +68,7 @@ export function QuestionSubmissionPage() {
         const topicList = await fetchTopics();
         if (!active) return;
         setTopics(topicList);
-        if (topicList.length > 0 && !isEdit) {
+        if (topicList.length > 0 && !isEdit && !state?.presetTopicId) {
           setTopicId(String(topicList[0].id));
         }
 
@@ -136,6 +147,9 @@ export function QuestionSubmissionPage() {
       ...(!isEdit && replacesQuestionPublicId.trim()
         ? { replaces_question_public_id: replacesQuestionPublicId.trim() }
         : {}),
+      ...(!isEdit && recoveryCasePublicId.trim()
+        ? { recovery_case_public_id: recoveryCasePublicId.trim() }
+        : {}),
     };
 
     try {
@@ -143,6 +157,19 @@ export function QuestionSubmissionPage() {
         await updateSetterQuestion(questionRef, payload);
         setSuccess("Question updated and returned to PENDING review.");
         setTimeout(() => navigate("/setter"), 400);
+      } else if (recoveryCasePublicId.trim()) {
+        await submitReplacementQuestion(payload);
+        setSuccess(
+          "Replacement question submitted with status PENDING_APPROVAL for admin review."
+        );
+        setText("");
+        setOptionA("");
+        setOptionB("");
+        setOptionC("");
+        setOptionD("");
+        setCorrectOption("A");
+        setReplacesQuestionPublicId("");
+        setRecoveryCasePublicId("");
       } else {
         await createQuestion(payload);
         setSuccess("Question submitted with status PENDING for admin review.");
@@ -197,6 +224,14 @@ export function QuestionSubmissionPage() {
       {topicNotice && (
         <div className="alert alert-info" role="status">
           {topicNotice}
+        </div>
+      )}
+      {!isEdit && (recoveryCasePublicId || replacesQuestionPublicId) && (
+        <div className="alert alert-info" role="status">
+          <strong>Creating Replacement Question</strong>{" "}
+          {recoveryCasePublicId ? `(Recovery Case: ${recoveryCasePublicId})` : ""} — Must
+          match the original topic and difficulty and pass duplicate/similarity screening.
+          An administrator must explicitly approve the replacement before paper regeneration.
         </div>
       )}
 

@@ -26,6 +26,8 @@ import { PaperDetailsPage } from "./pages/PaperDetailsPage";
 import { PaperGeneratorPage } from "./pages/PaperGeneratorPage";
 import { QuestionBankPage } from "./pages/QuestionBankPage";
 import { QuestionSubmissionPage } from "./pages/QuestionSubmissionPage";
+import { RecoveryDetailPage } from "./pages/RecoveryDetailPage";
+import { RecoveryManagementPage } from "./pages/RecoveryManagementPage";
 import { SecureReleasePage } from "./pages/SecureReleasePage";
 import { SetterDashboardPage } from "./pages/SetterDashboardPage";
 
@@ -90,6 +92,11 @@ export function AppRoutes() {
           <Route
             path="/admin/compromised-questions/:questionPublicId"
             element={<CompromisedQuestionDetailPage />}
+          />
+          <Route path="/admin/recovery-cases" element={<RecoveryManagementPage />} />
+          <Route
+            path="/admin/recovery-cases/:casePublicId"
+            element={<RecoveryDetailPage />}
           />
           <Route path="/admin/release" element={<CentresReleasePage />} />
           <Route path="/admin/audit" element={<AuditLogsPage />} />

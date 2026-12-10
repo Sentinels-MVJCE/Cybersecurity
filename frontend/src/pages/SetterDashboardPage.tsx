@@ -1,13 +1,22 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ApiError, fetchMyQuestions } from "../api/client";
-import type { PaginatedSetterQuestions, SetterQuestion } from "../api/types";
+import {
+  ApiError,
+  fetchMyQuestions,
+  fetchSetterReplacementRequests,
+} from "../api/client";
+import type {
+  PaginatedSetterQuestions,
+  SetterQuestion,
+  SetterReplacementRequest,
+} from "../api/types";
 import { QuestionShareAction } from "../components/QuestionShareAction";
 import { StatusBadge } from "../components/StatusBadge";
 
 export function SetterDashboardPage() {
   const navigate = useNavigate();
   const [data, setData] = useState<PaginatedSetterQuestions | null>(null);
+  const [replacementRequests, setReplacementRequests] = useState<SetterReplacementRequest[]>([]);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -17,8 +26,12 @@ export function SetterDashboardPage() {
     if (!silent) setLoading(true);
     setError(null);
     try {
-      const result = await fetchMyQuestions(targetPage, 20);
+      const [result, reqs] = await Promise.all([
+        fetchMyQuestions(targetPage, 20),
+        fetchSetterReplacementRequests().catch(() => [] as SetterReplacementRequest[]),
+      ]);
       setData(result);
+      setReplacementRequests(reqs);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to load questions");
     } finally {
@@ -71,6 +84,68 @@ export function SetterDashboardPage() {
       {error && (
         <div className="alert alert-error" role="alert">
           {error}
+        </div>
+      )}
+
+      {replacementRequests.length > 0 && (
+        <div className="panel">
+          <div className="panel-header">
+            <h3 className="panel-title">
+              Replacement Requests ({replacementRequests.filter((r) => r.status === "OPEN").length}{" "}
+              Open)
+            </h3>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Recovery Case</th>
+                  <th>Topic</th>
+                  <th>Difficulty</th>
+                  <th>Instructions</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {replacementRequests.map((req) => (
+                  <tr key={req.public_id}>
+                    <td>{req.recovery_case_reference}</td>
+                    <td>{req.topic_name}</td>
+                    <td>
+                      <span className="badge badge-neutral">{req.required_difficulty}</span>
+                    </td>
+                    <td>{req.note ?? "Provide a distinct replacement question."}</td>
+                    <td>
+                      <span className="badge badge-neutral">{req.status}</span>
+                    </td>
+                    <td>
+                      {req.status === "OPEN" || req.status === "REJECTED" ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={() =>
+                            navigate("/setter/submit", {
+                              state: {
+                                recoveryCasePublicId: req.recovery_case_public_id,
+                                replacesQuestionPublicId: req.compromised_question_public_id,
+                                presetTopicId: req.topic_id,
+                                presetDifficulty: req.required_difficulty,
+                              },
+                            })
+                          }
+                        >
+                          Create Replacement Question
+                        </button>
+                      ) : (
+                        <span className="badge badge-neutral">{req.status}</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -149,6 +224,13 @@ export function SetterDashboardPage() {
                       <td>{q.text}</td>
                       <td>
                         <StatusBadge status={q.status} />
+                        {q.replacement_workflow_status && (
+                          <div style={{ marginTop: "0.25rem" }}>
+                            <span className="badge badge-neutral">
+                              Replacement: {q.replacement_workflow_status}
+                            </span>
+                          </div>
+                        )}
                         {q.security_status && q.security_status !== "ACTIVE" && (
                           <div style={{ marginTop: "0.25rem" }}>
                             <span className="badge badge-rejected">{q.security_status}</span>
@@ -182,11 +264,15 @@ export function SetterDashboardPage() {
                                 className="btn btn-sm btn-primary"
                                 onClick={() =>
                                   navigate("/setter/submit", {
-                                    state: { replacesQuestionPublicId: q.public_id },
+                                    state: {
+                                      replacesQuestionPublicId: q.public_id,
+                                      presetTopicId: q.topic_id,
+                                      presetDifficulty: q.difficulty,
+                                    },
                                   })
                                 }
                               >
-                                Submit Replacement
+                                Create Replacement Question
                               </button>
                             ) : (
                               <span className="badge badge-neutral">Restricted</span>

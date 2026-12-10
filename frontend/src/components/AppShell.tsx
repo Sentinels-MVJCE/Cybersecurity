@@ -24,6 +24,7 @@ const ADMIN_NAV: NavItem[] = [
   { to: "/admin/cbt-monitor", label: "CBT Monitor & Sync" },
   { to: "/admin/investigations", label: "Leak Investigation" },
   { to: "/admin/compromised-questions", label: "Compromised Questions" },
+  { to: "/admin/recovery-cases", label: "Recovery Workflow" },
   { to: "/admin/release", label: "Key Release" },
   { to: "/admin/audit", label: "Audit Logs" },
 ];
