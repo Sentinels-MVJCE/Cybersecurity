@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
 
 from app.api.serializers import handle_service_error
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.permissions import get_current_candidate_session
-from app.models import CandidateSession, ExamCandidate
+from app.models import CandidateSession, CentreExamAssignment, ExamCandidate
 from app.models.entities import utc_now
 from app.schemas.cbt import (
     CandidateExamStateOut,
@@ -21,7 +22,8 @@ from app.schemas.cbt import (
     CandidateSubmitRequest,
     ShuffledOptionOut,
 )
-from app.services import cbt_service
+from app.security.audit import record_audit_event
+from app.services import cbt_service, device_service
 from app.services.exceptions import ServiceError
 
 router = APIRouter(prefix="/api/cbt", tags=["candidate-cbt"])
@@ -43,6 +45,56 @@ def candidate_login(
                 detail="Cross-origin login blocked by LAN origin policy",
             )
     client_ip = request.client.host if request.client else "unknown"
+    raw_device_token = (
+        request.headers.get("x-device-token")
+        or request.cookies.get(settings.device_cookie_name)
+    )
+    bound_device = None
+    if settings.require_device_enrolment or raw_device_token:
+        target_assignment = db.scalar(
+            select(CentreExamAssignment)
+            .options(joinedload(CentreExamAssignment.centre))
+            .where(CentreExamAssignment.public_id == payload.assignment_public_id)
+        )
+        if (
+            target_assignment is None
+            or target_assignment.centre.centre_code != payload.centre_code.strip().upper()
+        ):
+            record_audit_event(
+                db,
+                event_type="DEVICE_AUTH_FAILED",
+                actor_user_id=None,
+                actor_username=payload.roll_number.strip().upper(),
+                target_type="ASSIGNMENT",
+                target_ref=payload.assignment_public_id,
+                details={"reason": "CENTRE_OR_ASSIGNMENT_UNKNOWN", "client_ip": client_ip},
+                commit=True,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Workstation device authentication failed",
+            )
+        bound_device = device_service.verify_centre_device_token(
+            db,
+            centre_id=target_assignment.centre_id,
+            raw_token=raw_device_token,
+        )
+        if bound_device is None:
+            record_audit_event(
+                db,
+                event_type="DEVICE_AUTH_FAILED",
+                actor_user_id=None,
+                actor_username=payload.roll_number.strip().upper(),
+                target_type="CENTRE",
+                target_ref=target_assignment.centre.public_id,
+                details={"reason": "DEVICE_TOKEN_INVALID_OR_REVOKED", "client_ip": client_ip},
+                commit=True,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Enrolled workstation device token is required for this examination centre",
+            )
+
     fp_hash = cbt_service.compute_client_fingerprint_hash(
         request.headers.get("user-agent", ""),
         request.headers.get("x-client-fingerprint", ""),
@@ -56,7 +108,18 @@ def candidate_login(
             passcode=payload.passcode,
             client_ip=client_ip,
             client_fingerprint_hash=fp_hash,
+            device_id=bound_device.id if bound_device is not None else None,
         )
+        if bound_device is not None and raw_device_token:
+            response.set_cookie(
+                key=settings.device_cookie_name,
+                value=raw_device_token.strip(),
+                max_age=settings.candidate_session_ttl_seconds,
+                httponly=True,
+                secure=settings.cookie_secure,
+                samesite=settings.cookie_samesite,
+                path="/",
+            )
         response.set_cookie(
             key=settings.candidate_cookie_name,
             value=raw_token,

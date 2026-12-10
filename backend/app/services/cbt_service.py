@@ -456,6 +456,7 @@ def login_candidate(
     passcode: str,
     client_ip: str,
     client_fingerprint_hash: str,
+    device_id: int | None = None,
 ) -> tuple[ExamCandidate, str]:
     """Authenticate offline candidate, invalidate prior active sessions, initialize variant/timer if paper released."""
     settings = get_settings()
@@ -551,6 +552,7 @@ def login_candidate(
         public_id=new_uuid(),
         candidate_id=cand.id,
         assignment_id=assignment.id,
+        device_id=device_id,
         session_token_hmac=token_hmac,
         client_fingerprint_hash=client_fingerprint_hash,
         ip_address=client_ip or "unknown",

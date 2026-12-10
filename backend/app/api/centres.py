@@ -14,13 +14,17 @@ from app.core.db import get_db
 from app.core.permissions import require_admin
 from app.models import User
 from app.schemas.centres import (
+    CentreDeviceCreateRequest,
+    CentreDeviceEnrolledOut,
+    CentreDeviceOut,
+    CentreDeviceRevokeRequest,
     ExamCentreCreateRequest,
     ExamCentreDeactivateRequest,
     ExamCentreDetailOut,
     ExamCentreUpdateRequest,
     PaginatedExamCentresOut,
 )
-from app.services import centre_service
+from app.services import centre_service, device_service
 from app.services.exceptions import ServiceError
 
 router = APIRouter(
@@ -139,5 +143,95 @@ def deactivate_centre(
             actor=current_admin,
         )
         return to_exam_centre_detail_out(centre, counts)
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.get("/{centre_public_id}/devices", response_model=list[CentreDeviceOut])
+def list_centre_devices(
+    centre_public_id: str,
+    db: Session = Depends(get_db),
+) -> list[CentreDeviceOut]:
+    try:
+        rows = device_service.list_centre_devices(db, centre_public_id=centre_public_id)
+        return [
+            CentreDeviceOut(
+                public_id=d.public_id,
+                device_label=d.device_label,
+                token_prefix=d.token_prefix,
+                is_active=d.is_active,
+                revoked_at=d.revoked_at,
+                revoke_reason=d.revoke_reason,
+                last_seen_at=d.last_seen_at,
+                created_at=d.created_at,
+            )
+            for d in rows
+        ]
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.post(
+    "/{centre_public_id}/devices",
+    response_model=CentreDeviceEnrolledOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def enrol_centre_device(
+    centre_public_id: str,
+    payload: CentreDeviceCreateRequest,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> CentreDeviceEnrolledOut:
+    try:
+        device, raw_token = device_service.enrol_centre_device(
+            db,
+            centre_public_id=centre_public_id,
+            device_label=payload.device_label,
+            actor=current_admin,
+        )
+        return CentreDeviceEnrolledOut(
+            public_id=device.public_id,
+            device_label=device.device_label,
+            token_prefix=device.token_prefix,
+            is_active=device.is_active,
+            revoked_at=device.revoked_at,
+            revoke_reason=device.revoke_reason,
+            last_seen_at=device.last_seen_at,
+            created_at=device.created_at,
+            enrolment_token=raw_token,
+        )
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.post(
+    "/{centre_public_id}/devices/{device_public_id}/revoke",
+    response_model=CentreDeviceOut,
+)
+def revoke_centre_device(
+    centre_public_id: str,
+    device_public_id: str,
+    payload: CentreDeviceRevokeRequest,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> CentreDeviceOut:
+    try:
+        device = device_service.revoke_centre_device(
+            db,
+            centre_public_id=centre_public_id,
+            device_public_id=device_public_id,
+            reason=payload.reason,
+            actor=current_admin,
+        )
+        return CentreDeviceOut(
+            public_id=device.public_id,
+            device_label=device.device_label,
+            token_prefix=device.token_prefix,
+            is_active=device.is_active,
+            revoked_at=device.revoked_at,
+            revoke_reason=device.revoke_reason,
+            last_seen_at=device.last_seen_at,
+            created_at=device.created_at,
+        )
     except ServiceError as exc:
         raise handle_service_error(exc) from exc

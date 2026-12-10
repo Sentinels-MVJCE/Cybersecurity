@@ -78,6 +78,12 @@ class Settings:
     sync_export_dir: str = ""
     backup_save_interval: int = 5
     lan_strict_origin_check: bool = False
+    require_device_enrolment: bool = False
+    device_cookie_name: str = "cbt_device_token"
+    restrict_admin_during_exam: bool = False
+    admin_allowed_hosts: tuple[str, ...] = ("127.0.0.1", "::1", "localhost", "testclient")
+    ssl_certfile: str = ""
+    ssl_keyfile: str = ""
 
 
 @dataclass(frozen=True)
@@ -184,6 +190,21 @@ def get_settings() -> Settings:
     lan_strict_origin_check = _parse_bool(
         os.getenv("LAN_STRICT_ORIGIN_CHECK"), default=False
     )
+    require_device_enrolment = _parse_bool(
+        os.getenv("REQUIRE_DEVICE_ENROLMENT"), default=False
+    )
+    device_cookie_name = os.getenv("DEVICE_COOKIE_NAME", "cbt_device_token").strip()
+    restrict_admin_during_exam = _parse_bool(
+        os.getenv("RESTRICT_ADMIN_DURING_EXAM"), default=False
+    )
+    raw_admin_hosts = os.getenv(
+        "ADMIN_ALLOWED_HOSTS", "127.0.0.1,::1,localhost,testclient"
+    )
+    admin_allowed_hosts = tuple(
+        h.strip() for h in raw_admin_hosts.split(",") if h.strip()
+    )
+    ssl_certfile = os.getenv("SSL_CERTFILE", "").strip()
+    ssl_keyfile = os.getenv("SSL_KEYFILE", "").strip()
 
     return Settings(
         database_url=database_url,
@@ -219,6 +240,12 @@ def get_settings() -> Settings:
         sync_export_dir=sync_export_dir,
         backup_save_interval=backup_save_interval,
         lan_strict_origin_check=lan_strict_origin_check,
+        require_device_enrolment=require_device_enrolment,
+        device_cookie_name=device_cookie_name,
+        restrict_admin_during_exam=restrict_admin_during_exam,
+        admin_allowed_hosts=admin_allowed_hosts,
+        ssl_certfile=ssl_certfile,
+        ssl_keyfile=ssl_keyfile,
     )
 
 

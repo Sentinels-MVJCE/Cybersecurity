@@ -1282,6 +1282,9 @@ class CandidateSession(Base):
     assignment_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("centre_exam_assignments.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    device_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("centre_devices.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     session_token_hmac: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     client_fingerprint_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -1298,6 +1301,7 @@ class CandidateSession(Base):
 
     candidate: Mapped["ExamCandidate"] = relationship()
     assignment: Mapped["CentreExamAssignment"] = relationship()
+    device: Mapped["CentreDevice | None"] = relationship()
 
 
 class CandidateVariant(Base):
@@ -1648,3 +1652,37 @@ class ImportedAuditLog(Base):
 
     assignment: Mapped["CentreExamAssignment"] = relationship()
     centre: Mapped["ExamCentre"] = relationship()
+
+
+class CentreDevice(Base):
+    """Centre-bound enrolled candidate workstation token (HMAC-hashed at rest, revocable)."""
+
+    __tablename__ = "centre_devices"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    centre_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_centres.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    device_label: Mapped[str] = mapped_column(String(120), nullable=False)
+    token_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    token_hmac: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    registered_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    revoked_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    revoke_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    centre: Mapped["ExamCentre"] = relationship()
+    registrar: Mapped["User"] = relationship(foreign_keys=[registered_by])
+    revoker: Mapped["User | None"] = relationship(foreign_keys=[revoked_by])

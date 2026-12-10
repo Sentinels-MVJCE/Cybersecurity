@@ -66,7 +66,39 @@ def require_roles(*allowed_roles: UserRole) -> Callable[[User], User]:
     return _dependency
 
 
-require_admin = require_roles(UserRole.ADMIN)
+def require_admin(
+    request: Request,
+    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+) -> User:
+    """Enforce ADMIN role plus active-exam allowed-host restriction when enabled."""
+    settings = get_settings()
+    if settings.restrict_admin_during_exam:
+        from app.security.audit import record_audit_event
+        from app.services import device_service
+
+        if device_service.has_active_exam_window(db):
+            client_host = request.client.host if request.client else ""
+            if not device_service.is_host_allowed_for_admin(
+                client_host, settings.admin_allowed_hosts
+            ):
+                record_audit_event(
+                    db,
+                    event_type="ADMIN_HOST_BLOCKED",
+                    actor_user_id=current_user.id,
+                    actor_username=current_user.username,
+                    target_type="ADMIN_ROUTE",
+                    target_ref=request.url.path,
+                    details={"client_host": client_host or "unknown"},
+                    commit=True,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Admin routes are restricted during an active exam window to authorized hosts",
+                )
+    return current_user
+
+
 require_setter = require_roles(UserRole.SETTER)
 require_authenticated = require_roles(UserRole.SETTER, UserRole.ADMIN)
 
@@ -127,6 +159,7 @@ def get_current_candidate_session(
             joinedload(CandidateSession.candidate).joinedload(ExamCandidate.assignment),
             joinedload(CandidateSession.candidate).joinedload(ExamCandidate.centre),
             joinedload(CandidateSession.candidate).joinedload(ExamCandidate.submission),
+            joinedload(CandidateSession.device),
         )
         .where(CandidateSession.session_token_hmac == token_hmac)
     )
@@ -135,6 +168,25 @@ def get_current_candidate_session(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Candidate session is invalid or superseded by a newer login",
         )
+    if sess.device_id is not None or settings.require_device_enrolment:
+        from app.services import device_service
+
+        if sess.device is None or not sess.device.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Enrolled workstation device is missing or revoked",
+            )
+        hdr_dev = request.headers.get("x-device-token")
+        cookie_dev = request.cookies.get(settings.device_cookie_name)
+        presented = hdr_dev or cookie_dev
+        if not presented or not hmac.compare_digest(
+            device_service.compute_device_token_hmac(presented.strip()),
+            sess.device.token_hmac,
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Workstation device token mismatch",
+            )
     now = datetime.now(timezone.utc)
     if now > _as_utc(sess.expires_at):
         raise HTTPException(

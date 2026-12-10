@@ -296,3 +296,47 @@ class PaginatedExamCentresOut(BaseModel):
     page: int
     page_size: int
     total_pages: int
+
+
+class CentreDeviceCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_label: str = Field(min_length=2, max_length=120)
+
+    @field_validator("device_label")
+    @classmethod
+    def _val_label(cls, value: str) -> str:
+        return sanitize_structured_text(
+            value, field_label="device_label", min_len=2, max_len=120
+        )
+
+
+class CentreDeviceRevokeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=5, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _val_revoke_reason(cls, value: str) -> str:
+        return sanitize_structured_text(
+            value, field_label="reason", min_len=5, max_len=500
+        )
+
+
+class CentreDeviceOut(BaseModel):
+    public_id: str
+    device_label: str
+    token_prefix: str
+    is_active: bool
+    revoked_at: datetime | None = None
+    revoke_reason: str | None = None
+    last_seen_at: datetime | None = None
+    created_at: datetime
+
+
+class CentreDeviceEnrolledOut(CentreDeviceOut):
+    enrolment_token: str
+    one_time_notice: str = (
+        "Store this device enrolment token securely on the workstation. It will not be shown again."
+    )
