@@ -40,6 +40,7 @@ from app.services.exceptions import (
     PaperAssignmentValidationError,
 )
 from app.services.fingerprint_service import canonical_json
+from app.services.package_service import invalidate_readiness_checks
 
 NON_TERMINAL_STATUSES = {
     AssignmentStatus.DRAFT,
@@ -804,6 +805,12 @@ def transition_assignment_status(
         assignment.revoked_by = actor.id
         assignment.revoked_at = now
         assignment.revoke_reason = reason
+    if target_status in {AssignmentStatus.REVOKED, AssignmentStatus.CANCELLED}:
+        invalidate_readiness_checks(
+            db,
+            assignment_id=assignment.id,
+            reason=f"Assignment transitioned to {target_status.value}",
+        )
 
     db.add(
         AssignmentStatusHistory(

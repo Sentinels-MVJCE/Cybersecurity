@@ -1,4 +1,9 @@
-import type { AssignmentStatus, QuestionStatus } from "../api/types";
+import type {
+  AssignmentStatus,
+  PackageStatus,
+  QuestionStatus,
+  ReadinessStatus,
+} from "../api/types";
 
 export function StatusBadge({ status }: { status: QuestionStatus }) {
   const cls =
@@ -20,6 +25,36 @@ export function AssignmentStatusBadge({ status }: { status: AssignmentStatus }) 
           ? "badge badge-pending"
           : "badge badge-neutral";
   return <span className={cls}>{status}</span>;
+}
+
+export function PackageStatusBadge({ status }: { status: PackageStatus }) {
+  const cls =
+    status === "ACTIVE"
+      ? "badge badge-approved"
+      : status === "REVOKED" || status === "FAILED"
+        ? "badge badge-rejected"
+        : status === "GENERATED" || status === "GENERATING"
+          ? "badge badge-pending"
+          : "badge badge-neutral";
+  return <span className={cls}>{status}</span>;
+}
+
+export function ReadinessStatusBadge({
+  status,
+  valid = true,
+}: {
+  status: ReadinessStatus;
+  valid?: boolean;
+}) {
+  const cls =
+    status === "READY_FOR_OFFLINE_EXAM" && valid
+      ? "badge badge-approved"
+      : "badge badge-rejected";
+  return (
+    <span className={cls}>
+      {valid ? status : `${status} (INVALIDATED)`}
+    </span>
+  );
 }
 
 export function IntegrityBadge({ valid }: { valid: boolean }) {

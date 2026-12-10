@@ -561,3 +561,139 @@ export interface BatchEnqueueResponse {
   job: JobStatusInfo | null;
   batch: PaperBatchSummary | null;
 }
+
+export type PackageStatus =
+  | "GENERATING"
+  | "GENERATED"
+  | "ACTIVE"
+  | "FAILED"
+  | "SUPERSEDED"
+  | "REVOKED";
+
+export type PackageDownloadStatus =
+  | "PENDING"
+  | "IN_PROGRESS"
+  | "INCOMPLETE"
+  | "COMPLETED"
+  | "FAILED";
+
+export type VerificationOutcome = "PASS" | "FAIL";
+export type ReadinessStatus = "READY_FOR_OFFLINE_EXAM" | "NOT_READY";
+
+export interface PackageDownload {
+  public_id: string;
+  package_public_id: string;
+  centre_code: string;
+  centre_name: string;
+  status: PackageDownloadStatus;
+  etag: string;
+  total_bytes: number;
+  bytes_downloaded: number;
+  chunk_size: number;
+  total_chunks: number;
+  verified_chunks: number;
+  progress_percent: number;
+  centre_storage_path: string | null;
+  error_detail: string | null;
+  started_by_username: string;
+  started_at: string;
+  completed_at: string | null;
+  updated_at: string;
+}
+
+export interface VerificationCheckItem {
+  name: string;
+  status: "PASS" | "FAIL" | "NOT CHECKED";
+  detail: string;
+  checked_at: string;
+}
+
+export interface PackageVerification {
+  public_id: string;
+  package_public_id: string;
+  mode: "ONLINE" | "OFFLINE_CHECK";
+  overall_status: VerificationOutcome;
+  failure_reason: string | null;
+  checks: VerificationCheckItem[];
+  verified_by_username: string;
+  verified_at: string;
+}
+
+export interface ReadinessCheckItem {
+  name: string;
+  status: "PASS" | "FAIL" | "NOT CHECKED";
+  detail: string;
+  checked_at: string;
+}
+
+export interface PackageReadiness {
+  public_id: string;
+  assignment_public_id: string;
+  package_public_id: string | null;
+  package_version: number | null;
+  status: ReadinessStatus;
+  is_valid: boolean;
+  invalidation_reason: string | null;
+  checks: ReadinessCheckItem[];
+  checked_by_username: string;
+  checked_at: string;
+}
+
+export interface ExamPackageSummary {
+  public_id: string;
+  assignment_public_id: string;
+  centre_public_id: string;
+  centre_code: string;
+  centre_name: string;
+  session_public_id: string;
+  session_title: string;
+  exam_date: string;
+  paper_public_id: string;
+  paper_index: number | null;
+  batch_public_id: string;
+  version: number;
+  is_current: boolean;
+  status: PackageStatus;
+  format_version: string;
+  size_bytes: number;
+  chunk_size: number;
+  file_sha256_prefix: string | null;
+  content_sha256_prefix: string | null;
+  manifest_sha256_prefix: string | null;
+  signing_key_id: string | null;
+  recipient_key_ref: string | null;
+  latest_download_status: PackageDownloadStatus | null;
+  latest_verification_status: VerificationOutcome | null;
+  latest_readiness_status: ReadinessStatus | null;
+  latest_readiness_valid: boolean | null;
+  revoke_reason: string | null;
+  revoked_by_username: string | null;
+  revoked_at: string | null;
+  created_by_username: string;
+  created_at: string;
+  updated_at: string;
+  reused_existing: boolean;
+}
+
+export interface ExamPackageDetail extends ExamPackageSummary {
+  file_sha256: string | null;
+  content_sha256: string | null;
+  manifest_sha256: string | null;
+  manifest_json: string | null;
+  wrapped_key_ref: string | null;
+  source_paper_content_hash: string;
+  source_manifest_hash: string;
+  central_storage_path: string | null;
+  error_detail: string | null;
+  latest_download: PackageDownload | null;
+  latest_verification: PackageVerification | null;
+  latest_readiness: PackageReadiness | null;
+}
+
+export interface PaginatedExamPackages {
+  items: ExamPackageSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}

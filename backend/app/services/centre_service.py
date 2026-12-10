@@ -24,6 +24,7 @@ from app.schemas.centres import (
 )
 from app.security.audit import record_audit_event
 from app.services.exceptions import DuplicateResourceError, InvalidStateError, NotFoundError
+from app.services.package_service import invalidate_readiness_checks
 
 NON_TERMINAL_ASSIGNMENT_STATUSES = (
     AssignmentStatus.DRAFT,
@@ -397,6 +398,11 @@ def deactivate_centre(
                     reason=revoke_reason,
                     changed_at=now,
                 )
+            )
+            invalidate_readiness_checks(
+                db,
+                assignment_id=assignment.id,
+                reason=f"Assignment revoked during deactivation of centre {centre.centre_code}",
             )
             record_audit_event(
                 db,

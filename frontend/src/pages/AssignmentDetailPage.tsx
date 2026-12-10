@@ -169,9 +169,14 @@ export function AssignmentDetailPage() {
               : "Inspect assignment lifecycle, fingerprints, and status history."}
           </p>
         </div>
-        <Link to="/admin/assignments" className="btn">
-          Back to Assignments
-        </Link>
+        <div className="actions-row">
+          <Link to="/admin/packages" className="btn btn-primary">
+            Encrypted Packages
+          </Link>
+          <Link to="/admin/assignments" className="btn">
+            Back to Assignments
+          </Link>
+        </div>
       </div>
 
       {error && (

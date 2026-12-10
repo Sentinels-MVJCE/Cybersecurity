@@ -9,7 +9,9 @@ from app.api.serializers import (
     handle_service_error,
     to_package_detail_out,
     to_package_download_out,
+    to_package_readiness_out,
     to_package_summary_out,
+    to_package_verification_out,
     to_signing_key_out,
 )
 from app.core.db import get_db
@@ -21,11 +23,15 @@ from app.schemas.packages import (
     PackageDownloadResumeRequest,
     PackageDownloadStartRequest,
     PackageGenerateRequest,
+    PackageReadinessOut,
+    PackageReadinessRequest,
     PackageRevokeRequest,
+    PackageVerificationOut,
+    PackageVerifyRequest,
     PaginatedExamPackagesOut,
     SigningKeyOut,
 )
-from app.services import download_service, package_service
+from app.services import download_service, package_service, readiness_service
 from app.services.download_service import (
     PreconditionFailedError,
     RangeNotSatisfiableError,
@@ -89,7 +95,15 @@ def list_packages(
         page_size=page_size,
     )
     return PaginatedExamPackagesOut(
-        items=[to_package_summary_out(p) for p in res.items],
+        items=[
+            to_package_summary_out(
+                p,
+                latest_readiness=readiness_service.get_latest_readiness_for_assignment(
+                    db, assignment_id=p.assignment_id, package_id=p.id
+                ),
+            )
+            for p in res.items
+        ],
         total=res.total,
         page=res.page,
         page_size=res.page_size,
@@ -129,7 +143,10 @@ def get_package_detail(
             package_public_id=package_public_id,
             centre_public_id=centre_public_id,
         )
-        return to_package_detail_out(pkg)
+        rc = readiness_service.get_latest_readiness_for_assignment(
+            db, assignment_id=pkg.assignment_id, package_id=pkg.id
+        )
+        return to_package_detail_out(pkg, latest_readiness=rc)
     except ServiceError as exc:
         raise handle_service_error(exc) from exc
 
@@ -149,7 +166,10 @@ def revoke_package(
             centre_public_id=payload.centre_public_id,
             actor=current_admin,
         )
-        return to_package_detail_out(pkg)
+        rc = readiness_service.get_latest_readiness_for_assignment(
+            db, assignment_id=pkg.assignment_id, package_id=pkg.id
+        )
+        return to_package_detail_out(pkg, latest_readiness=rc)
     except ServiceError as exc:
         raise handle_service_error(exc) from exc
 
@@ -258,5 +278,47 @@ def stream_package_bytes(
         raise HTTPException(
             status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE, detail=str(exc)
         ) from exc
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.post("/{package_public_id}/verify", response_model=PackageVerificationOut)
+def verify_package(
+    package_public_id: str,
+    payload: PackageVerifyRequest = Body(default_factory=PackageVerifyRequest),
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> PackageVerificationOut:
+    try:
+        ver = readiness_service.verify_package_online(
+            db,
+            package_public_id=package_public_id,
+            target=payload.target,
+            centre_public_id=payload.centre_public_id,
+            actor=current_admin,
+        )
+        return to_package_verification_out(ver)
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.post(
+    "/assignments/{assignment_public_id}/readiness",
+    response_model=PackageReadinessOut,
+)
+def check_assignment_offline_readiness(
+    assignment_public_id: str,
+    payload: PackageReadinessRequest = Body(default_factory=PackageReadinessRequest),
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> PackageReadinessOut:
+    try:
+        rc = readiness_service.evaluate_assignment_readiness(
+            db,
+            assignment_public_id=assignment_public_id,
+            centre_public_id=payload.centre_public_id,
+            actor=current_admin,
+        )
+        return to_package_readiness_out(rc)
     except ServiceError as exc:
         raise handle_service_error(exc) from exc

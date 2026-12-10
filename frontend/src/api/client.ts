@@ -10,6 +10,7 @@ import type {
   ExamCentreCreatePayload,
   ExamCentreDetail,
   ExamCentreUpdatePayload,
+  ExamPackageDetail,
   ExamSessionCreatePayload,
   ExamSessionUpdatePayload,
   ExamSessionWithAssignments,
@@ -19,9 +20,14 @@ import type {
   JobStatusInfo,
   KeyCustodianRoster,
   KeyReleaseSession,
+  PackageDownload,
+  PackageReadiness,
+  PackageStatus,
+  PackageVerification,
   PaginatedAssignments,
   PaginatedAuditLogs,
   PaginatedExamCentres,
+  PaginatedExamPackages,
   PaginatedExamSessions,
   PaginatedQuestions,
   PaginatedSetterQuestions,
@@ -488,6 +494,122 @@ export function revokeAssignment(
     {
       method: "POST",
       body: JSON.stringify({ reason }),
+    }
+  );
+}
+
+export interface PackageListFilters {
+  assignmentPublicId?: string;
+  centrePublicId?: string;
+  status?: PackageStatus;
+  currentOnly?: boolean;
+  page?: number;
+  pageSize?: number;
+}
+
+export function fetchPackages(
+  filters: PackageListFilters = {}
+): Promise<PaginatedExamPackages> {
+  const params = new URLSearchParams();
+  if (filters.assignmentPublicId) params.set("assignment_public_id", filters.assignmentPublicId);
+  if (filters.centrePublicId) params.set("centre_public_id", filters.centrePublicId);
+  if (filters.status) params.set("status", filters.status);
+  if (filters.currentOnly) params.set("current_only", "true");
+  params.set("page", String(filters.page ?? 1));
+  params.set("page_size", String(filters.pageSize ?? 20));
+  return request<PaginatedExamPackages>(`/api/admin/packages?${params.toString()}`);
+}
+
+export function fetchPackageDetail(packagePublicId: string): Promise<ExamPackageDetail> {
+  return request<ExamPackageDetail>(
+    `/api/admin/packages/${encodeURIComponent(packagePublicId)}`
+  );
+}
+
+export function fetchAssignmentPackageVersions(
+  assignmentPublicId: string
+): Promise<ExamPackageDetail[]> {
+  return request<ExamPackageDetail[]>(
+    `/api/admin/packages/assignments/${encodeURIComponent(assignmentPublicId)}/versions`
+  );
+}
+
+export function generateExamPackage(payload: {
+  assignment_public_id: string;
+  centre_public_id?: string;
+  force_regenerate?: boolean;
+  regenerate_reason?: string;
+}): Promise<ExamPackageDetail> {
+  return request<ExamPackageDetail>("/api/admin/packages/generate", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function revokeExamPackage(
+  packagePublicId: string,
+  reason: string
+): Promise<ExamPackageDetail> {
+  return request<ExamPackageDetail>(
+    `/api/admin/packages/${encodeURIComponent(packagePublicId)}/revoke`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }
+  );
+}
+
+export function startPackageDownload(
+  packagePublicId: string,
+  options: { maxChunks?: number } = {}
+): Promise<PackageDownload> {
+  return request<PackageDownload>(
+    `/api/admin/packages/${encodeURIComponent(packagePublicId)}/download/start`,
+    {
+      method: "POST",
+      body: JSON.stringify(
+        options.maxChunks !== undefined ? { max_chunks: options.maxChunks } : {}
+      ),
+    }
+  );
+}
+
+export function resumePackageDownload(
+  packagePublicId: string,
+  options: { maxChunks?: number } = {}
+): Promise<PackageDownload> {
+  return request<PackageDownload>(
+    `/api/admin/packages/${encodeURIComponent(packagePublicId)}/download/resume`,
+    {
+      method: "POST",
+      body: JSON.stringify(
+        options.maxChunks !== undefined ? { max_chunks: options.maxChunks } : {}
+      ),
+    }
+  );
+}
+
+export function verifyExamPackage(
+  packagePublicId: string,
+  target: "centre" | "central" = "centre"
+): Promise<PackageVerification> {
+  return request<PackageVerification>(
+    `/api/admin/packages/${encodeURIComponent(packagePublicId)}/verify`,
+    {
+      method: "POST",
+      body: JSON.stringify({ target }),
+    }
+  );
+}
+
+export function checkAssignmentReadiness(
+  assignmentPublicId: string
+): Promise<PackageReadiness> {
+  return request<PackageReadiness>(
+    `/api/admin/packages/assignments/${encodeURIComponent(assignmentPublicId)}/readiness`,
+    {
+      method: "POST",
+      body: JSON.stringify({}),
     }
   );
 }

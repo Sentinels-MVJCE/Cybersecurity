@@ -13,6 +13,8 @@ import { CentreDetailPage } from "./pages/CentreDetailPage";
 import { CentresListPage } from "./pages/CentresListPage";
 import { CentresReleasePage } from "./pages/CentresReleasePage";
 import { LoginPage } from "./pages/LoginPage";
+import { PackageDetailPage } from "./pages/PackageDetailPage";
+import { PackagesListPage } from "./pages/PackagesListPage";
 import { PaperDetailsPage } from "./pages/PaperDetailsPage";
 import { PaperGeneratorPage } from "./pages/PaperGeneratorPage";
 import { QuestionBankPage } from "./pages/QuestionBankPage";
@@ -65,6 +67,8 @@ export function AppRoutes() {
             path="/admin/assignments/:assignmentPublicId"
             element={<AssignmentDetailPage />}
           />
+          <Route path="/admin/packages" element={<PackagesListPage />} />
+          <Route path="/admin/packages/:packagePublicId" element={<PackageDetailPage />} />
           <Route path="/admin/release" element={<CentresReleasePage />} />
           <Route path="/admin/audit" element={<AuditLogsPage />} />
         </Route>
