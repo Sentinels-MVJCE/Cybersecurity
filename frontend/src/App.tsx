@@ -1,0 +1,67 @@
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { AppShell } from "./components/AppShell";
+import { ProtectedRoute } from "./components/ProtectedRoute";
+import { AuthProvider, useAuth } from "./context/AuthContext";
+import { AdminDashboardPage } from "./pages/AdminDashboardPage";
+import { LoginPage } from "./pages/LoginPage";
+import { PaperDetailsPage } from "./pages/PaperDetailsPage";
+import { PaperGeneratorPage } from "./pages/PaperGeneratorPage";
+import { QuestionBankPage } from "./pages/QuestionBankPage";
+import { QuestionSubmissionPage } from "./pages/QuestionSubmissionPage";
+import { SetterDashboardPage } from "./pages/SetterDashboardPage";
+
+function RootRedirect() {
+  const { user, loading } = useAuth();
+  if (loading) {
+    return (
+      <div className="login-shell">
+        <div className="panel">Loading session...</div>
+      </div>
+    );
+  }
+  if (!user) return <Navigate to="/login" replace />;
+  return <Navigate to={user.role === "ADMIN" ? "/admin" : "/setter"} replace />;
+}
+
+export function AppRoutes() {
+  return (
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/" element={<RootRedirect />} />
+
+      <Route element={<ProtectedRoute allowedRole="SETTER" />}>
+        <Route element={<AppShell />}>
+          <Route path="/setter" element={<SetterDashboardPage />} />
+          <Route path="/setter/submit" element={<QuestionSubmissionPage />} />
+          <Route
+            path="/setter/questions/:questionId/edit"
+            element={<QuestionSubmissionPage />}
+          />
+        </Route>
+      </Route>
+
+      <Route element={<ProtectedRoute allowedRole="ADMIN" />}>
+        <Route element={<AppShell />}>
+          <Route path="/admin" element={<AdminDashboardPage />} />
+          <Route path="/admin/questions" element={<QuestionBankPage />} />
+          <Route path="/admin/papers" element={<PaperGeneratorPage />} />
+          <Route path="/admin/papers/:paperId" element={<PaperDetailsPage />} />
+        </Route>
+      </Route>
+
+      <Route path="*" element={<RootRedirect />} />
+    </Routes>
+  );
+}
+
+export function App() {
+  return (
+    <AuthProvider>
+      <BrowserRouter>
+        <AppRoutes />
+      </BrowserRouter>
+    </AuthProvider>
+  );
+}
+
+export default App;
