@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, status
+import json
+
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.serializers import (
     handle_service_error,
+    to_batch_paper_detail_out,
+    to_batch_summary_out,
     to_distribution_out,
+    to_generation_config_out,
+    to_job_status_out,
     to_key_session_out,
     to_paper_detail_out,
     to_paper_summary_out,
@@ -16,7 +22,19 @@ from app.api.serializers import (
 )
 from app.core.db import get_db
 from app.core.permissions import require_admin, require_key_custodian
-from app.models import KeyCustodian, KeySessionStatus, QuestionStatus, User
+from app.models import KeyCustodian, KeySessionStatus, Question, QuestionStatus, User
+from app.schemas.batch import (
+    BatchGenerateRequest,
+    BatchPaperDetailOut,
+    BatchPaperSummaryOut,
+    ExtendedPaperVerifyOut,
+    GenerationConfigCreateRequest,
+    GenerationConfigOut,
+    JobStatusOut,
+    PaperBatchDetailOut,
+    PaperBatchSummaryOut,
+    QuestionDifficultyOverrideRequest,
+)
 from app.schemas.paper import (
     PaperDetailOut,
     PaperGenerateRequest,
@@ -51,12 +69,13 @@ from app.schemas.security import (
 )
 from app.security import audit
 from app.services import (
+    batch_job_service,
     key_release_service,
     paper_generation_service,
     question_service,
     user_service,
 )
-from app.services.exceptions import ServiceError
+from app.services.exceptions import NotFoundError, ServiceError
 
 router = APIRouter(
     prefix="/api/admin",
@@ -304,10 +323,21 @@ def get_paper_detail(
 @router.post("/papers/{paper_id}/verify", response_model=PaperVerifyOut)
 def verify_paper_fingerprint(
     paper_id: int,
+    current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> PaperVerifyOut:
     try:
         result = paper_generation_service.verify_paper(db, paper_id)
+        audit.record_audit_event(
+            db,
+            event_type="PAPER_VERIFICATION_RUN",
+            actor_user_id=current_admin.id,
+            actor_username=current_admin.username,
+            target_type="PAPER",
+            target_ref=str(paper_id),
+            details={"valid": result.valid, "reason": result.reason},
+            commit=True,
+        )
         return PaperVerifyOut(
             paper_id=result.paper_id,
             valid=result.valid,
@@ -315,6 +345,217 @@ def verify_paper_fingerprint(
             computed_fingerprint_from_manifest=result.computed_fingerprint_from_manifest,
             computed_fingerprint_from_rows=result.computed_fingerprint_from_rows,
             manifest_matches_rows=result.manifest_matches_rows,
+            reason=result.reason,
+        )
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+# --- Phase 2: Versioned Generation Configs, Jobs & Batch Paper Engine ---
+
+
+@router.get("/generation-configs", response_model=list[GenerationConfigOut])
+def list_generation_configs(db: Session = Depends(get_db)) -> list[GenerationConfigOut]:
+    configs = batch_job_service.list_generation_configs(db)
+    return [to_generation_config_out(c) for c in configs]
+
+
+@router.post(
+    "/generation-configs",
+    response_model=GenerationConfigOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_generation_config(
+    payload: GenerationConfigCreateRequest,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> GenerationConfigOut:
+    try:
+        cfg = batch_job_service.create_generation_config(
+            db, payload=payload, actor=current_admin
+        )
+        return to_generation_config_out(cfg)
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.patch("/questions/{question_id}/difficulty-value", response_model=QuestionOut)
+def update_question_difficulty_override(
+    question_id: int,
+    payload: QuestionDifficultyOverrideRequest,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> QuestionOut:
+    question = db.get(Question, question_id)
+    if question is None:
+        raise handle_service_error(NotFoundError("Question not found"))
+    question.difficulty_value = payload.difficulty_value
+    audit.record_audit_event(
+        db,
+        event_type="QUESTION_DIFFICULTY_CALIBRATED",
+        actor_user_id=current_admin.id,
+        actor_username=current_admin.username,
+        target_type="QUESTION",
+        target_ref=question.public_id,
+        details={"difficulty_value": payload.difficulty_value},
+    )
+    db.commit()
+    reloaded = question_service.get_question_for_user(db, question_id, current_admin)
+    return to_question_out(reloaded)
+
+
+@router.post("/batches/generate")
+def start_batch_generation(
+    payload: BatchGenerateRequest,
+    response: Response,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    try:
+        job, batch, reused = batch_job_service.enqueue_batch_generation(
+            db,
+            config_public_id=payload.config_public_id,
+            seed=payload.seed,
+            actor=current_admin,
+        )
+        if reused and batch is not None:
+            response.status_code = status.HTTP_200_OK
+            return {
+                "status": "EXISTING_BATCH",
+                "reused_existing": True,
+                "job": None,
+                "batch": to_batch_summary_out(batch, reused_existing=True).model_dump(mode="json"),
+            }
+        response.status_code = status.HTTP_202_ACCEPTED
+        return {
+            "status": "QUEUED",
+            "reused_existing": False,
+            "job": to_job_status_out(job).model_dump(mode="json") if job else None,
+            "batch": None,
+        }
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.get("/jobs", response_model=list[JobStatusOut])
+def list_generation_jobs(db: Session = Depends(get_db)) -> list[JobStatusOut]:
+    jobs = batch_job_service.list_jobs(db)
+    return [to_job_status_out(j) for j in jobs]
+
+
+@router.get("/jobs/{job_public_id}", response_model=JobStatusOut)
+def get_generation_job_status(
+    job_public_id: str, db: Session = Depends(get_db)
+) -> JobStatusOut:
+    try:
+        job = batch_job_service.get_job_by_public_id(db, job_public_id)
+        return to_job_status_out(job)
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.post("/jobs/{job_public_id}/cancel", response_model=JobStatusOut)
+def cancel_generation_job(
+    job_public_id: str,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> JobStatusOut:
+    try:
+        job = batch_job_service.cancel_job(
+            db, job_public_id=job_public_id, actor=current_admin
+        )
+        return to_job_status_out(job)
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.get("/batches", response_model=list[PaperBatchSummaryOut])
+def list_paper_batches(db: Session = Depends(get_db)) -> list[PaperBatchSummaryOut]:
+    batches = batch_job_service.list_batches(db)
+    return [to_batch_summary_out(b) for b in batches]
+
+
+@router.get("/batches/{batch_public_id}", response_model=PaperBatchDetailOut)
+def get_paper_batch_detail(
+    batch_public_id: str,
+    db: Session = Depends(get_db),
+) -> PaperBatchDetailOut:
+    try:
+        batch = batch_job_service.get_batch_by_public_id(db, batch_public_id)
+        snap = json.loads(batch.config_snapshot_json)
+        diff_map = {
+            str(k): float(v)
+            for k, v in snap.get("difficulty_map", {"EASY": -1.0, "MEDIUM": 0.0, "HARD": 1.0}).items()
+        }
+        papers_with_scores = batch_job_service.list_batch_papers_with_scores(
+            db, batch_id=batch.id, difficulty_map=diff_map
+        )
+        return PaperBatchDetailOut(
+            summary=to_batch_summary_out(batch),
+            papers=[
+                BatchPaperSummaryOut(
+                    public_id=p.public_id,
+                    paper_index=p.paper_index,
+                    manifest_content_hash=p.manifest_content_hash or p.fingerprint_sha256,
+                    paper_content_hash=p.paper_content_hash,
+                    is_encrypted=p.is_encrypted,
+                    expected_scores=scores,
+                    created_at=p.created_at,
+                )
+                for p, scores in papers_with_scores
+            ],
+        )
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.get("/batch-papers/{paper_public_id}", response_model=BatchPaperDetailOut)
+def inspect_batch_paper(
+    paper_public_id: str,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> BatchPaperDetailOut:
+    try:
+        paper = batch_job_service.get_batch_paper_by_public_id(
+            db, paper_public_id=paper_public_id, actor=current_admin, record_inspection=True
+        )
+        return to_batch_paper_detail_out(paper)
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.post("/batch-papers/{paper_public_id}/verify", response_model=ExtendedPaperVerifyOut)
+def verify_batch_paper_integrity(
+    paper_public_id: str,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> ExtendedPaperVerifyOut:
+    try:
+        paper = batch_job_service.get_batch_paper_by_public_id(
+            db, paper_public_id=paper_public_id, actor=current_admin, record_inspection=False
+        )
+        result = paper_generation_service.verify_paper(db, paper.id)
+        audit.record_audit_event(
+            db,
+            event_type="PAPER_VERIFICATION_RUN",
+            actor_user_id=current_admin.id,
+            actor_username=current_admin.username,
+            target_type="PAPER",
+            target_ref=paper.public_id,
+            details={"valid": result.valid, "reason": result.reason},
+            commit=True,
+        )
+        return ExtendedPaperVerifyOut(
+            paper_public_id=paper.public_id,
+            valid=result.valid,
+            stored_fingerprint=result.stored_fingerprint,
+            computed_fingerprint_from_manifest=result.computed_fingerprint_from_manifest,
+            computed_fingerprint_from_rows=result.computed_fingerprint_from_rows,
+            manifest_matches_rows=result.manifest_matches_rows,
+            manifest_content_hash=result.manifest_content_hash,
+            computed_manifest_content_hash=result.computed_manifest_content_hash,
+            paper_content_hash=result.paper_content_hash,
+            computed_paper_content_hash=result.computed_paper_content_hash,
             reason=result.reason,
         )
     except ServiceError as exc:

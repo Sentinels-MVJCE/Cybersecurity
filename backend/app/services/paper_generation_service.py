@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
-from app.models import Paper, PaperQuestion, Question, QuestionStatus, Topic, User
+from app.models import Paper, PaperBatch, PaperQuestion, Question, QuestionStatus, Topic, User
 from app.models.entities import utc_now
 from app.security.audit import record_audit_event
 from app.services.exceptions import (
@@ -19,6 +19,7 @@ from app.services.exceptions import (
 )
 from app.services.fingerprint_service import (
     FingerprintVerificationResult,
+    PaperQuestionContentInput,
     create_paper_fingerprint,
     verify_paper_integrity,
 )
@@ -216,10 +217,20 @@ def get_paper_detail(db: Session, paper_id: int) -> Paper:
 
 
 def verify_paper(db: Session, paper_id: int) -> FingerprintVerificationResult:
-    """Verify a paper's stored SHA-256 fingerprint against stored manifest and DB rows."""
+    """Verify a paper's stored SHA-256 fingerprint(s) against stored manifest and live DB rows."""
     paper = db.scalar(
         select(Paper)
-        .options(joinedload(Paper.paper_questions))
+        .options(
+            joinedload(Paper.paper_questions)
+            .joinedload(PaperQuestion.question)
+            .joinedload(Question.topic),
+            joinedload(Paper.paper_questions)
+            .joinedload(PaperQuestion.question)
+            .joinedload(Question.setter),
+            joinedload(Paper.batch).joinedload(PaperBatch.config),
+            joinedload(Paper.batch).joinedload(PaperBatch.job),
+            joinedload(Paper.batch).joinedload(PaperBatch.creator),
+        )
         .where(Paper.id == paper_id)
     )
     if paper is None:
@@ -227,6 +238,58 @@ def verify_paper(db: Session, paper_id: int) -> FingerprintVerificationResult:
 
     ordered_rows = sorted(paper.paper_questions, key=lambda pq: pq.position)
     ordered_question_ids = [pq.question_id for pq in ordered_rows]
+
+    if paper.batch_id is not None and paper.batch is not None:
+        import json
+
+        cfg_snap = json.loads(paper.batch.config_snapshot_json)
+        diff_map = cfg_snap.get("difficulty_map", {"EASY": -1.0, "MEDIUM": 0.0, "HARD": 1.0})
+        live_questions = [
+            PaperQuestionContentInput(
+                position=pq.position,
+                public_id=pq.question.public_id,
+                topic_id=pq.question.topic_id,
+                topic_name=pq.question.topic.name,
+                setter_username=pq.question.setter.username,
+                difficulty=pq.question.difficulty.value,
+                difficulty_value=(
+                    pq.question.difficulty_value
+                    if pq.question.difficulty_value is not None
+                    else float(diff_map[pq.question.difficulty.value])
+                ),
+                text=pq.question.text,
+                option_a=pq.question.option_a,
+                option_b=pq.question.option_b,
+                option_c=pq.question.option_c,
+                option_d=pq.question.option_d,
+                correct_option=pq.question.correct_option,
+            )
+            for pq in ordered_rows
+        ]
+        batch_ctx = {
+            "paper_public_id": paper.public_id,
+            "paper_index": paper.paper_index or 1,
+            "config_public_id": paper.batch.config.public_id,
+            "seed": paper.batch.seed,
+            "snapshot_hash": paper.batch.snapshot_hash,
+            "algorithm_version": paper.batch.algorithm_version,
+            "job_public_id": paper.batch.job.public_id if paper.batch.job else "direct",
+            "creator_username": paper.batch.creator.username,
+            "duration_ms": paper.batch.duration_ms,
+        }
+        return verify_paper_integrity(
+            paper_id=paper.id,
+            created_at=paper.created_at,
+            stored_manifest_json=paper.manifest_json,
+            stored_fingerprint=paper.fingerprint_sha256,
+            ordered_question_ids=ordered_question_ids,
+            manifest_content_json=paper.manifest_content_json,
+            manifest_content_hash=paper.manifest_content_hash,
+            paper_content_json=paper.paper_content_json,
+            paper_content_hash=paper.paper_content_hash,
+            live_ordered_questions=live_questions,
+            batch_context=batch_ctx,
+        )
 
     return verify_paper_integrity(
         paper_id=paper.id,

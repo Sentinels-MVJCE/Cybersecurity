@@ -2,14 +2,30 @@
 
 from __future__ import annotations
 
+import json
+import math
+
 from fastapi import HTTPException, status
 
 from app.models import (
+    GenerationConfig,
+    Job,
     KeyReleaseSession,
     Paper,
+    PaperBatch,
     PaperDistribution,
     Question,
     User,
+)
+from app.schemas.batch import (
+    AbilityFairnessOut,
+    BatchPaperQuestionOut,
+    BatchPaperDetailOut,
+    BatchPaperSummaryOut,
+    GenerationConfigOut,
+    JobStatusOut,
+    OverlapStatsOut,
+    PaperBatchSummaryOut,
 )
 from app.schemas.paper import PaperDetailOut, PaperQuestionItemOut, PaperSummaryOut
 from app.schemas.question import QuestionOut, SetterQuestionOut
@@ -179,4 +195,151 @@ def handle_service_error(exc: ServiceError) -> HTTPException:
         )
     return HTTPException(
         status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+    )
+
+
+def to_generation_config_out(cfg: GenerationConfig) -> GenerationConfigOut:
+    raw_q = json.loads(cfg.topic_quotas_json)
+    raw_d = json.loads(cfg.difficulty_map_json)
+    return GenerationConfigOut(
+        public_id=cfg.public_id,
+        name=cfg.name,
+        version=cfg.version,
+        is_active=cfg.is_active,
+        num_papers=cfg.num_papers,
+        questions_per_paper=cfg.questions_per_paper,
+        topic_quotas={int(k): int(v) for k, v in raw_q.items()},
+        max_per_setter=cfg.max_per_setter,
+        difficulty_map={str(k): float(v) for k, v in raw_d.items()},
+        fairness_target_spread=cfg.fairness_target_spread,
+        max_question_usage=cfg.max_question_usage,
+        usage_cap_buffer=cfg.usage_cap_buffer,
+        max_pairwise_overlap=cfg.max_pairwise_overlap,
+        overlap_is_hard=cfg.overlap_is_hard,
+        creator_username=cfg.creator.username,
+        created_at=cfg.created_at,
+    )
+
+
+def to_job_status_out(job: Job) -> JobStatusOut:
+    return JobStatusOut(
+        public_id=job.public_id,
+        type=job.type,
+        status=job.status,
+        progress_done=job.progress_done,
+        progress_total=job.progress_total,
+        stage_message=job.stage_message,
+        error_detail=job.error_detail,
+        cancel_requested=job.cancel_requested,
+        creator_username=job.creator.username,
+        created_at=job.created_at,
+        started_at=job.started_at,
+        completed_at=job.completed_at,
+        batch_public_id=job.batch.public_id if job.batch else None,
+    )
+
+
+def to_batch_summary_out(
+    batch: PaperBatch, *, reused_existing: bool = False
+) -> PaperBatchSummaryOut:
+    fairness = json.loads(batch.fairness_report_json)
+    overlap = json.loads(batch.overlap_report_json)
+    dist = json.loads(batch.distribution_summary_json)
+    return PaperBatchSummaryOut(
+        public_id=batch.public_id,
+        config_public_id=batch.config.public_id,
+        config_version=batch.config.version,
+        snapshot_hash=batch.snapshot_hash,
+        seed=batch.seed,
+        algorithm_version=batch.algorithm_version,
+        idempotency_key=batch.idempotency_key,
+        num_papers=batch.num_papers,
+        questions_per_paper=batch.questions_per_paper,
+        overall_fairness_target_met=bool(fairness["overall_target_met"]),
+        fairness_explanation=fairness.get("explanation"),
+        fairness_by_ability=[AbilityFairnessOut(**a) for a in fairness["abilities"]],
+        overlap_stats=OverlapStatsOut(
+            usage_min=int(overlap["usage_min"]),
+            usage_max=int(overlap["usage_max"]),
+            effective_usage_cap_by_topic={
+                int(k): int(v) for k, v in overlap["effective_usage_cap_by_topic"].items()
+            },
+            max_pairwise_overlap=int(overlap["max_pairwise_overlap"]),
+            pairwise_limit=overlap.get("pairwise_limit"),
+            overlap_is_hard=bool(overlap["overlap_is_hard"]),
+            usage_cap_met=bool(overlap["usage_cap_met"]),
+            pairwise_limit_met=bool(overlap["pairwise_limit_met"]),
+            notes=overlap.get("notes"),
+        ),
+        topic_distribution=dist["topic_distribution"],
+        setter_distribution=dist["setter_distribution"],
+        difficulty_distribution=dist["difficulty_distribution"],
+        duration_ms=batch.duration_ms,
+        creator_username=batch.creator.username,
+        created_at=batch.created_at,
+        reused_existing=reused_existing,
+    )
+
+
+def compute_paper_expected_scores(
+    paper: Paper, difficulty_map: dict[str, float]
+) -> dict[str, float]:
+    scores = {-1.0: 0.0, 0.0: 0.0, 1.0: 0.0}
+    for pq in paper.paper_questions:
+        q = pq.question
+        b = (
+            float(q.difficulty_value)
+            if q.difficulty_value is not None
+            else float(difficulty_map[q.difficulty.value])
+        )
+        for ability in (-1.0, 0.0, 1.0):
+            scores[ability] += 1.0 / (1.0 + math.exp(-(ability - b)))
+    return {
+        "-1": round(scores[-1.0], 4),
+        "0": round(scores[0.0], 4),
+        "+1": round(scores[1.0], 4),
+    }
+
+
+def to_batch_paper_summary_out(
+    paper: Paper, difficulty_map: dict[str, float]
+) -> BatchPaperSummaryOut:
+    return BatchPaperSummaryOut(
+        public_id=paper.public_id,
+        paper_index=paper.paper_index,
+        manifest_content_hash=paper.manifest_content_hash or paper.fingerprint_sha256,
+        paper_content_hash=paper.paper_content_hash,
+        is_encrypted=paper.is_encrypted,
+        expected_scores=compute_paper_expected_scores(paper, difficulty_map),
+        created_at=paper.created_at,
+    )
+
+
+def to_batch_paper_detail_out(paper: Paper) -> BatchPaperDetailOut:
+    diff_map = {"EASY": -1.0, "MEDIUM": 0.0, "HARD": 1.0}
+    if paper.batch is not None:
+        snap = json.loads(paper.batch.config_snapshot_json)
+        diff_map = {str(k): float(v) for k, v in snap.get("difficulty_map", diff_map).items()}
+    ordered_items = sorted(paper.paper_questions, key=lambda pq: pq.position)
+    return BatchPaperDetailOut(
+        public_id=paper.public_id,
+        paper_index=paper.paper_index,
+        batch_public_id=paper.batch.public_id if paper.batch else None,
+        creator_username=paper.creator.username,
+        created_at=paper.created_at,
+        random_seed=paper.random_seed,
+        manifest_content_json=paper.manifest_content_json or paper.manifest_json,
+        manifest_content_hash=paper.manifest_content_hash or paper.fingerprint_sha256,
+        manifest_metadata_json=paper.manifest_metadata_json,
+        paper_content_json=paper.paper_content_json,
+        paper_content_hash=paper.paper_content_hash,
+        is_encrypted=paper.is_encrypted,
+        expected_scores=compute_paper_expected_scores(paper, diff_map),
+        questions=[
+            BatchPaperQuestionOut(
+                position=pq.position,
+                question=to_question_out(pq.question),
+            )
+            for pq in ordered_items
+        ],
     )

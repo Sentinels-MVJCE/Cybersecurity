@@ -12,12 +12,16 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api import admin, auth, questions, topics
 from app.core.config import get_settings
+from app.core.db import get_session_factory
+from app.services.batch_job_service import recover_interrupted_jobs
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # Fail fast on startup if required secret environment variables are missing.
     get_settings()
+    with get_session_factory()() as db:
+        recover_interrupted_jobs(db)
     yield
 
 
