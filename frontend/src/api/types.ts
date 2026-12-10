@@ -943,6 +943,55 @@ export interface SyncBundleInfo {
   storage_path: string | null;
   status: string;
   actor_username: string;
+  source_created_at: string | null;
+  conflicts_count: number;
+  imported_audit_count: number;
   created_at: string;
   replayed_existing: boolean;
+}
+
+export interface SyncConflictItem {
+  public_id: string;
+  bundle_uuid: string;
+  assignment_public_id: string;
+  candidate_public_id: string;
+  conflict_type: string;
+  question_ref: string | null;
+  existing_version: Record<string, unknown>;
+  incoming_version: Record<string, unknown>;
+  resolution_status: string;
+  created_at: string;
+}
+
+export interface ImportedAuditItem {
+  public_id: string;
+  bundle_uuid: string;
+  assignment_public_id: string;
+  centre_code: string;
+  source_sequence: number;
+  event_type: string;
+  actor_username: string;
+  target_type: string;
+  target_ref: string;
+  details: Record<string, unknown>;
+  prev_hash: string;
+  event_hash: string;
+  source_created_at: string;
+  imported_at: string;
+}
+
+export interface CentreDevice {
+  public_id: string;
+  device_label: string;
+  token_prefix: string;
+  is_active: boolean;
+  revoked_at: string | null;
+  revoke_reason: string | null;
+  last_seen_at: string | null;
+  created_at: string;
+}
+
+export interface CentreDeviceEnrolled extends CentreDevice {
+  enrolment_token: string;
+  one_time_notice: string;
 }

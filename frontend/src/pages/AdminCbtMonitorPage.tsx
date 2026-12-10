@@ -8,7 +8,9 @@ import {
   fetchBackups,
   fetchCandidateMonitoring,
   fetchCandidateVariantMapping,
+  fetchImportedAuditLogs,
   fetchSyncBundles,
+  fetchSyncConflicts,
   importSyncBundle,
   provisionAnswerKey,
   provisionCandidateRoster,
@@ -22,7 +24,9 @@ import type {
   CandidateMonitorItem,
   CandidateVariantAudit,
   EncryptedAnswerBackup,
+  ImportedAuditItem,
   SyncBundleInfo,
+  SyncConflictItem,
 } from "../api/types";
 
 export function AdminCbtMonitorPage() {
@@ -32,6 +36,8 @@ export function AdminCbtMonitorPage() {
   const [backups, setBackups] = useState<EncryptedAnswerBackup[]>([]);
   const [answerKey, setAnswerKey] = useState<AnswerKeyStatus | null>(null);
   const [syncBundles, setSyncBundles] = useState<SyncBundleInfo[]>([]);
+  const [syncConflicts, setSyncConflicts] = useState<SyncConflictItem[]>([]);
+  const [importedAudits, setImportedAudits] = useState<ImportedAuditItem[]>([]);
   const [variantAudit, setVariantAudit] = useState<CandidateVariantAudit | null>(null);
 
   // Roster provision inputs (passcode cleared immediately)
@@ -71,14 +77,18 @@ export function AdminCbtMonitorPage() {
     if (!assignmentId) return;
     setError(null);
     try {
-      const [cands, bks, syncs] = await Promise.all([
+      const [cands, bks, syncs, conflicts, impAudits] = await Promise.all([
         fetchCandidateMonitoring(assignmentId),
         fetchBackups(assignmentId),
         fetchSyncBundles(assignmentId),
+        fetchSyncConflicts(assignmentId).catch(() => []),
+        fetchImportedAuditLogs(assignmentId).catch(() => []),
       ]);
       setCandidates(cands);
       setBackups(bks);
       setSyncBundles(syncs);
+      setSyncConflicts(conflicts);
+      setImportedAudits(impAudits);
       try {
         setAnswerKey(await fetchAnswerKeyStatus(assignmentId));
       } catch (akErr) {
@@ -531,6 +541,99 @@ export function AdminCbtMonitorPage() {
                 </button>
               </div>
             </form>
+
+            {syncBundles.length > 0 && (
+              <div className="table-wrap" style={{ marginBottom: "16px" }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Direction</th>
+                      <th>Bundle</th>
+                      <th>Status</th>
+                      <th>Conflicts</th>
+                      <th>Imported Audits</th>
+                      <th>Created</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {syncBundles.map((b) => (
+                      <tr key={b.public_id}>
+                        <td>{b.direction}</td>
+                        <td className="mono">{b.bundle_uuid.slice(0, 8)}...</td>
+                        <td>{b.status}</td>
+                        <td className="mono">{b.conflicts_count ?? 0}</td>
+                        <td className="mono">{b.imported_audit_count ?? 0}</td>
+                        <td className="mono">{b.created_at}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <h4 className="panel-title" style={{ marginBottom: "8px" }}>
+              Sync Conflicts Review ({syncConflicts.length})
+            </h4>
+            {syncConflicts.length === 0 ? (
+              <p className="muted" style={{ marginBottom: "14px" }}>
+                No synchronization conflicts flagged for this assignment.
+              </p>
+            ) : (
+              <div className="table-wrap" style={{ marginBottom: "16px" }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Type</th>
+                      <th>Question</th>
+                      <th>Status</th>
+                      <th>Bundle</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {syncConflicts.map((c) => (
+                      <tr key={c.public_id}>
+                        <td>{c.conflict_type}</td>
+                        <td className="mono">{c.question_ref ?? "Submission/Variant"}</td>
+                        <td>{c.resolution_status}</td>
+                        <td className="mono">{c.bundle_uuid.slice(0, 8)}...</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <h4 className="panel-title" style={{ marginBottom: "8px" }}>
+              Verified Imported Offline Audit Chain ({importedAudits.length} events)
+            </h4>
+            {importedAudits.length === 0 ? (
+              <p className="muted">No offline audit chains imported yet.</p>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Seq</th>
+                      <th>Event</th>
+                      <th>Actor</th>
+                      <th>Hash Prefix</th>
+                      <th>Source Time</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {importedAudits.slice(-10).map((evt) => (
+                      <tr key={evt.public_id}>
+                        <td className="mono">#{evt.source_sequence}</td>
+                        <td>{evt.event_type}</td>
+                        <td className="mono">{evt.actor_username}</td>
+                        <td className="mono">{evt.event_hash.slice(0, 12)}...</td>
+                        <td className="mono">{evt.source_created_at}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </>
       )}

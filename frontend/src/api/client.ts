@@ -886,15 +886,19 @@ export function rearmAssignmentRelease(
   );
 }
 
-export function candidateLogin(payload: {
-  assignment_public_id: string;
-  centre_code: string;
-  roll_number: string;
-  passcode: string;
-}): Promise<import("./types").CandidateExamState> {
+export function candidateLogin(
+  payload: {
+    assignment_public_id: string;
+    centre_code: string;
+    roll_number: string;
+    passcode: string;
+  },
+  deviceToken?: string
+): Promise<import("./types").CandidateExamState> {
   return request<import("./types").CandidateExamState>("/api/cbt/login", {
     method: "POST",
     body: JSON.stringify(payload),
+    ...(deviceToken ? { headers: { "X-Device-Token": deviceToken } } : {}),
   });
 }
 
@@ -1049,13 +1053,15 @@ export function exportSyncBundle(
 
 export function importSyncBundle(
   assignmentPublicId: string,
-  storagePath: string
+  storagePath?: string,
+  bundleJson?: string
 ): Promise<import("./types").SyncBundleInfo> {
   return request<import("./types").SyncBundleInfo>("/api/admin/cbt/sync/import", {
     method: "POST",
     body: JSON.stringify({
       assignment_public_id: assignmentPublicId,
-      storage_path: storagePath,
+      ...(storagePath ? { storage_path: storagePath } : {}),
+      ...(bundleJson ? { bundle_json: bundleJson } : {}),
     }),
   });
 }
@@ -1065,5 +1071,56 @@ export function fetchSyncBundles(
 ): Promise<import("./types").SyncBundleInfo[]> {
   return request<import("./types").SyncBundleInfo[]>(
     `/api/admin/cbt/sync/${encodeURIComponent(assignmentPublicId)}`
+  );
+}
+
+export function fetchSyncConflicts(
+  assignmentPublicId: string
+): Promise<import("./types").SyncConflictItem[]> {
+  return request<import("./types").SyncConflictItem[]>(
+    `/api/admin/cbt/sync/${encodeURIComponent(assignmentPublicId)}/conflicts`
+  );
+}
+
+export function fetchImportedAuditLogs(
+  assignmentPublicId: string
+): Promise<import("./types").ImportedAuditItem[]> {
+  return request<import("./types").ImportedAuditItem[]>(
+    `/api/admin/cbt/sync/${encodeURIComponent(assignmentPublicId)}/imported-audit`
+  );
+}
+
+export function fetchCentreDevices(
+  centrePublicId: string
+): Promise<import("./types").CentreDevice[]> {
+  return request<import("./types").CentreDevice[]>(
+    `/api/admin/centres/${encodeURIComponent(centrePublicId)}/devices`
+  );
+}
+
+export function enrolCentreDevice(
+  centrePublicId: string,
+  deviceLabel: string
+): Promise<import("./types").CentreDeviceEnrolled> {
+  return request<import("./types").CentreDeviceEnrolled>(
+    `/api/admin/centres/${encodeURIComponent(centrePublicId)}/devices`,
+    {
+      method: "POST",
+      body: JSON.stringify({ device_label: deviceLabel }),
+    }
+  );
+}
+
+export function revokeCentreDevice(
+  centrePublicId: string,
+  devicePublicId: string,
+  reason: string
+): Promise<import("./types").CentreDevice> {
+  return request<import("./types").CentreDevice>(
+    `/api/admin/centres/${encodeURIComponent(centrePublicId)}/devices/${encodeURIComponent(devicePublicId)}/revoke`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }
   );
 }

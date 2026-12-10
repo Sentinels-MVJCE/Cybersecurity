@@ -9,22 +9,28 @@ export function CandidateLoginPage() {
   const [centreCode, setCentreCode] = useState("");
   const [rollNumber, setRollNumber] = useState("");
   const [passcode, setPasscode] = useState("");
+  const [deviceToken, setDeviceToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const enteredPin = passcode;
+    const enteredDevToken = deviceToken.trim();
     setPasscode("");
+    setDeviceToken("");
     setError(null);
     setBusy(true);
     try {
-      await candidateLogin({
-        assignment_public_id: assignmentId.trim(),
-        centre_code: centreCode.trim(),
-        roll_number: rollNumber.trim(),
-        passcode: enteredPin,
-      });
+      await candidateLogin(
+        {
+          assignment_public_id: assignmentId.trim(),
+          centre_code: centreCode.trim(),
+          roll_number: rollNumber.trim(),
+          passcode: enteredPin,
+        },
+        enteredDevToken || undefined
+      );
       navigate("/cbt/exam", { replace: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Candidate sign-in failed");
@@ -101,6 +107,21 @@ export function CandidateLoginPage() {
               value={passcode}
               onChange={(e) => setPasscode(e.target.value)}
               required
+            />
+          </div>
+
+          <div className="field" style={{ marginBottom: "16px" }}>
+            <label htmlFor="cbt_device_token">
+              Workstation Enrolment Token (optional unless required by LAN policy)
+            </label>
+            <input
+              id="cbt_device_token"
+              type="password"
+              className="input mono"
+              autoComplete="off"
+              placeholder="DEV1_... (set once as httpOnly workstation cookie)"
+              value={deviceToken}
+              onChange={(e) => setDeviceToken(e.target.value)}
             />
           </div>
 
