@@ -457,33 +457,28 @@ def resolve_recovery_case_for_submission(
     replaces_question: Question | None,
 ) -> ExamRecoveryCase | None:
     """Resolve and validate any linked ExamRecoveryCase prior to inserting a replacement question."""
-    if payload.recovery_case_public_id is None and replaces_question is None:
+    if payload.recovery_case_public_id is None:
         return None
 
-    case: ExamRecoveryCase | None = None
-    if payload.recovery_case_public_id is not None:
-        case = _get_case_or_404(db, payload.recovery_case_public_id)
-        if case.recovery_status in {
-            RecoveryStatus.APPROVED_AWAITING_REGENERATION,
-            RecoveryStatus.VALIDATED_AWAITING_PACKAGING,
-            RecoveryStatus.READY_FOR_RELEASE,
-            RecoveryStatus.RECOVERED,
-        }:
-            raise InvalidStateError(
-                f"Recovery case '{case.case_reference}' already has an approved replacement or is recovered"
-            )
-        if (
-            replaces_question is not None
-            and replaces_question.id != case.compromised_question_id
-        ):
-            raise FieldValidationError(
-                "replaces_question_public_id",
-                "Referenced question does not match the compromised question on this recovery case",
-            )
-        comp_q = case.compromised_question
-    else:
-        assert replaces_question is not None
-        comp_q = replaces_question
+    case = _get_case_or_404(db, payload.recovery_case_public_id)
+    if case.recovery_status in {
+        RecoveryStatus.APPROVED_AWAITING_REGENERATION,
+        RecoveryStatus.VALIDATED_AWAITING_PACKAGING,
+        RecoveryStatus.READY_FOR_RELEASE,
+        RecoveryStatus.RECOVERED,
+    }:
+        raise InvalidStateError(
+            f"Recovery case '{case.case_reference}' already has an approved replacement or is recovered"
+        )
+    if (
+        replaces_question is not None
+        and replaces_question.id != case.compromised_question_id
+    ):
+        raise FieldValidationError(
+            "replaces_question_public_id",
+            "Referenced question does not match the compromised question on this recovery case",
+        )
+    comp_q = case.compromised_question
 
     if payload.topic_id != comp_q.topic_id:
         raise FieldValidationError(

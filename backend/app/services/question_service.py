@@ -659,13 +659,6 @@ def update_setter_question_by_public_id(
     )
     db.add(hist_row)
     db.flush()
-    if linked_recovery_case is not None:
-        recovery_service.bind_submitted_replacement_to_case(
-            db,
-            case=linked_recovery_case,
-            replacement_question=question,
-            actor=setter,
-        )
     record_question_version_fingerprint(db, question=question, edit_history_id=hist_row.id)
     record_audit_event(
         db,
