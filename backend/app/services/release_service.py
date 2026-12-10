@@ -1634,6 +1634,14 @@ def trigger_release_and_decrypt(
                 "ttl_seconds": handle_ttl,
             },
         )
+        from app.services import recovery_service
+
+        recovery_service.finalize_recovery_on_fresh_release(
+            db,
+            assignment=assignment,
+            release=release,
+            actor=actor,
+        )
         db.commit()
     except Exception:
         if handle_created:

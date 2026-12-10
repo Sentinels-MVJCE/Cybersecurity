@@ -22,6 +22,7 @@ from app.api import (
     packages,
     quarantine,
     questions,
+    recovery,
     releases,
     stepup,
     topics,
@@ -114,6 +115,7 @@ def create_app() -> FastAPI:
     app.include_router(stepup.router)
     app.include_router(investigations.router)
     app.include_router(quarantine.router)
+    app.include_router(recovery.router)
 
     dist_dir = (Path(__file__).resolve().parents[2] / "frontend" / "dist").resolve()
     index_file = dist_dir / "index.html"

@@ -142,6 +142,7 @@ class QuestionCreate(QuestionPayload):
 
     replaces_question_id: int | None = Field(default=None, gt=0)
     replaces_question_public_id: str | None = Field(default=None, min_length=8, max_length=64)
+    recovery_case_public_id: str | None = Field(default=None, min_length=8, max_length=64)
 
 
 class QuestionUpdate(QuestionPayload):
@@ -176,6 +177,8 @@ class SetterQuestionOut(BaseModel):
     status: QuestionStatus
     rejection_reason: str | None
     replaces_question_public_id: str | None = None
+    recovery_case_public_id: str | None = None
+    replacement_workflow_status: str | None = None
     security_status: QuestionSecurityStatus = QuestionSecurityStatus.ACTIVE
     security_restriction_message: str | None = None
     created_at: datetime
@@ -212,6 +215,8 @@ class QuestionOut(BaseModel):
     rejection_reason: str | None
     replaces_question_id: int | None = None
     replaces_question_public_id: str | None = None
+    recovery_case_public_id: str | None = None
+    replacement_workflow_status: str | None = None
     security_status: QuestionSecurityStatus = QuestionSecurityStatus.ACTIVE
     quarantined_at: datetime | None = None
     quarantine_reason: str | None = None

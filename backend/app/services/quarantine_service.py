@@ -864,6 +864,15 @@ def confirm_leak_on_case(
         reason=cleaned_reason,
     )
 
+    from app.services import recovery_service
+
+    recovery_service.create_recovery_cases_for_compromise(
+        db,
+        question=q,
+        investigation=case,
+        actor=actor,
+    )
+
     confirmed_ts = (
         q.permanently_blocked_at
         if target_disp == QuestionSecurityStatus.PERMANENTLY_BLOCKED
@@ -1392,6 +1401,16 @@ def permanently_block_question(
         actor=actor,
         reason=" ".join(reason.strip().split()),
     )
+
+    from app.services import recovery_service
+
+    recovery_service.create_recovery_cases_for_compromise(
+        db,
+        question=q,
+        investigation=None,
+        actor=actor,
+    )
+
     db.commit()
     invalidate_question_pool_cache()
     return q

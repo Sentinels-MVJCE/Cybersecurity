@@ -15,7 +15,8 @@ from app.schemas.question import (
     QuestionUpdate,
     SetterQuestionOut,
 )
-from app.services import question_service
+from app.schemas.recovery import SetterReplacementRequestOut
+from app.services import question_service, recovery_service
 from app.services.exceptions import ServiceError
 
 router = APIRouter(prefix="/api/questions", tags=["questions"])
@@ -68,6 +69,65 @@ def list_my_questions(
         page_size=result.page_size,
         total_pages=result.total_pages,
     )
+
+
+@router.get("/replacement-requests", response_model=list[SetterReplacementRequestOut])
+def list_my_replacement_requests(
+    current_user: User = Depends(require_setter),
+    db: Session = Depends(get_db),
+) -> list[SetterReplacementRequestOut]:
+    try:
+        reqs = recovery_service.list_setter_replacement_requests(db, setter=current_user)
+        return [
+            SetterReplacementRequestOut(
+                public_id=req.public_id,
+                recovery_case_public_id=req.recovery_case.public_id,
+                recovery_case_reference=req.recovery_case.case_reference,
+                compromised_question_public_id=req.compromised_question.public_id,
+                topic_id=req.compromised_question.topic_id,
+                topic_name=req.compromised_question.topic.name,
+                required_difficulty=req.compromised_question.difficulty.value,
+                note=req.note,
+                status=req.status,
+                created_at=req.created_at,
+                fulfilled_at=req.fulfilled_at,
+            )
+            for req in reqs
+        ]
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.post("/replacements", response_model=SetterQuestionOut, status_code=status.HTTP_201_CREATED)
+def submit_replacement_question(
+    payload: QuestionCreate,
+    current_user: User = Depends(require_setter),
+    ctx: SessionContext = Depends(get_session_context),
+    x_admin_edit_token: str | None = Header(default=None, alias="X-Admin-Edit-Token"),
+    db: Session = Depends(get_db),
+) -> SetterQuestionOut:
+    if x_admin_edit_token is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Setter endpoints never accept an admin edit token",
+        )
+    if not payload.replaces_question_public_id and not payload.recovery_case_public_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Replacement submission requires recovery_case_public_id or replaces_question_public_id",
+        )
+    try:
+        question = question_service.create_question(
+            db,
+            current_user,
+            payload,
+            session_id=ctx.session_id,
+            source_ip=ctx.source_ip,
+            device_fingerprint=ctx.device_fingerprint,
+        )
+        return to_setter_question_out(question)
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
 
 
 @router.get("/{public_id}", response_model=SetterQuestionOut)

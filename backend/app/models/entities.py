@@ -449,6 +449,9 @@ class Question(Base):
     duplicate_clearer: Mapped["User | None"] = relationship(
         foreign_keys=[duplicate_flag_cleared_by],
     )
+    recovery_case: Mapped["ExamRecoveryCase | None"] = relationship(
+        foreign_keys=[recovery_case_id],
+    )
 
 
 class GenerationConfig(Base):

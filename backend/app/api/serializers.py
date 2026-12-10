@@ -25,6 +25,7 @@ from app.models import (
     PaperDistribution,
     Question,
     QuestionSecurityStatus,
+    QuestionStatus,
     SigningKey,
     User,
 )
@@ -87,9 +88,23 @@ from app.services.exceptions import (
 
 def to_setter_question_out(question: Question) -> SetterQuestionOut:
     """Serialize a question for Setters without exposing internal Question/Setter IDs."""
+def _compute_replacement_workflow_status(question: Question) -> str | None:
+    if question.replaces_question_id is None and getattr(question, "recovery_case_id", None) is None:
+        return None
+    if question.status == QuestionStatus.PENDING:
+        return "PENDING_APPROVAL"
+    if question.status == QuestionStatus.APPROVED:
+        return "APPROVED"
+    if question.status == QuestionStatus.REJECTED:
+        return "REJECTED"
+    return question.status.value
+
+
+def to_setter_question_out(question: Question) -> SetterQuestionOut:
     from app.services.quarantine_service import SETTER_RESTRICTED_MESSAGE
 
     sec = getattr(question, "security_status", QuestionSecurityStatus.ACTIVE)
+    rec_case = getattr(question, "recovery_case", None)
     return SetterQuestionOut(
         public_id=question.public_id,
         topic_id=question.topic_id,
@@ -106,6 +121,8 @@ def to_setter_question_out(question: Question) -> SetterQuestionOut:
         replaces_question_public_id=(
             question.replaces_question.public_id if question.replaces_question else None
         ),
+        recovery_case_public_id=rec_case.public_id if rec_case else None,
+        replacement_workflow_status=_compute_replacement_workflow_status(question),
         security_status=sec,
         security_restriction_message=(
             SETTER_RESTRICTED_MESSAGE if sec != QuestionSecurityStatus.ACTIVE else None
@@ -117,6 +134,7 @@ def to_setter_question_out(question: Question) -> SetterQuestionOut:
 
 def to_question_out(question: Question) -> QuestionOut:
     """Serialize a question for Admins without exposing internal user DB IDs."""
+    rec_case = getattr(question, "recovery_case", None)
     return QuestionOut(
         id=question.id,
         public_id=question.public_id,
@@ -139,6 +157,8 @@ def to_question_out(question: Question) -> QuestionOut:
         replaces_question_public_id=(
             question.replaces_question.public_id if question.replaces_question else None
         ),
+        recovery_case_public_id=rec_case.public_id if rec_case else None,
+        replacement_workflow_status=_compute_replacement_workflow_status(question),
         security_status=getattr(question, "security_status", QuestionSecurityStatus.ACTIVE),
         quarantined_at=getattr(question, "quarantined_at", None),
         quarantine_reason=getattr(question, "quarantine_reason", None),

@@ -295,6 +295,7 @@ def _question_query_with_relations():
             joinedload(Question.topic),
             joinedload(Question.reviewer),
             joinedload(Question.replaces_question),
+            joinedload(Question.recovery_case),
         )
         .execution_options(populate_existing=True)
     )
@@ -335,26 +336,16 @@ def create_question(
     if existing is not None:
         raise DuplicateQuestionError("A duplicate question already exists in the question bank")
 
-    from app.services import quarantine_service
-
-    dup_flag_status, dup_flag_details = quarantine_service.screen_question_against_blocked(
-        db,
-        text=payload.text,
-        option_a=payload.option_a,
-        option_b=payload.option_b,
-        option_c=payload.option_c,
-        option_d=payload.option_d,
-        actor=setter,
-    )
+    from app.services import quarantine_service, recovery_service
 
     replaces_q_id: int | None = None
+    target_q: Question | None = None
     if payload.replaces_question_public_id is not None or payload.replaces_question_id is not None:
-        target_q: Question | None = None
         if payload.replaces_question_public_id is not None:
             target_q = db.scalar(
-                select(Question).where(
-                    Question.public_id == payload.replaces_question_public_id.strip()
-                )
+                select(Question)
+                .options(joinedload(Question.topic))
+                .where(Question.public_id == payload.replaces_question_public_id.strip())
             )
         elif payload.replaces_question_id is not None:
             if setter.role != UserRole.ADMIN:
@@ -362,7 +353,11 @@ def create_question(
                     "replaces_question_id",
                     "Use replaces_question_public_id to reference a leaked question",
                 )
-            target_q = db.get(Question, payload.replaces_question_id)
+            target_q = db.scalar(
+                select(Question)
+                .options(joinedload(Question.topic))
+                .where(Question.id == payload.replaces_question_id)
+            )
         if target_q is None:
             raise FieldValidationError(
                 "replaces_question_public_id",
@@ -385,6 +380,26 @@ def create_question(
         replaces_q_pub = target_q.public_id
     else:
         replaces_q_pub = None
+
+    linked_recovery_case = recovery_service.resolve_recovery_case_for_submission(
+        db,
+        payload=payload,
+        replaces_question=target_q,
+    )
+    if linked_recovery_case is not None and replaces_q_id is None:
+        target_q = linked_recovery_case.compromised_question
+        replaces_q_id = target_q.id
+        replaces_q_pub = target_q.public_id
+
+    dup_flag_status, dup_flag_details = quarantine_service.screen_question_against_blocked(
+        db,
+        text=payload.text,
+        option_a=payload.option_a,
+        option_b=payload.option_b,
+        option_c=payload.option_c,
+        option_d=payload.option_d,
+        actor=setter,
+    )
 
     now = utc_now()
     question = Question(
@@ -437,6 +452,13 @@ def create_question(
     )
     db.add(hist_row)
     db.flush()
+    if linked_recovery_case is not None:
+        recovery_service.bind_submitted_replacement_to_case(
+            db,
+            case=linked_recovery_case,
+            replacement_question=question,
+            actor=setter,
+        )
     record_question_version_fingerprint(db, question=question, edit_history_id=hist_row.id)
     record_audit_event(
         db,
@@ -637,6 +659,13 @@ def update_setter_question_by_public_id(
     )
     db.add(hist_row)
     db.flush()
+    if linked_recovery_case is not None:
+        recovery_service.bind_submitted_replacement_to_case(
+            db,
+            case=linked_recovery_case,
+            replacement_question=question,
+            actor=setter,
+        )
     record_question_version_fingerprint(db, question=question, edit_history_id=hist_row.id)
     record_audit_event(
         db,
