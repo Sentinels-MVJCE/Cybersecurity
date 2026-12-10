@@ -254,7 +254,9 @@ describe("SentinelExam Frontend", () => {
 
     await screen.findByRole("heading", { name: /paper details #5/i });
     expect(screen.getByRole("link", { name: /question bank/i })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /centres & key release/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /exam centres/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /exam assignments/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /key release/i })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /submit question/i })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /verify fingerprint/i }));
@@ -276,16 +278,32 @@ describe("SentinelExam Frontend", () => {
           created_at: "2026-12-10T10:00:00Z",
         });
       }
-      if (url === "/api/admin/centres") {
-        return jsonResponse([
-          {
-            code: "CTR-NORTH",
-            name: "North Zone",
-            location: "Bengaluru",
-            is_active: true,
-            created_at: "2026-12-10T10:00:00Z",
-          },
-        ]);
+      if (url.startsWith("/api/admin/centres")) {
+        return jsonResponse({
+          items: [
+            {
+              public_id: "ctr-north-uuid",
+              centre_code: "CTR-NORTH",
+              name: "North Zone",
+              address: "100 Main Rd",
+              city: "Bengaluru",
+              state: "Karnataka",
+              country: "India",
+              postal_code: "560024",
+              contact_person: "Coordinator",
+              contact_email: "north@example.com",
+              contact_phone: "+918023456701",
+              is_active: true,
+              active_assignment_count: 0,
+              created_at: "2026-12-10T10:00:00Z",
+              updated_at: "2026-12-10T10:00:00Z",
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 100,
+          total_pages: 1,
+        });
       }
       if (url === "/api/admin/papers") {
         return jsonResponse([

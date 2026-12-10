@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import {
   ApiError,
   contributeKeyShare,
-  createExamCentre,
   fetchDistributions,
   fetchExamCentres,
   fetchKeyCustodianRoster,
@@ -11,7 +11,6 @@ import {
   openKeyReleaseSession,
   reconstructAndRelease,
   sealPaperForCentre,
-  updateExamCentre,
 } from "../api/client";
 import type {
   ExamCentre,
@@ -28,10 +27,6 @@ export function CentresReleasePage() {
   const [roster, setRoster] = useState<KeyCustodianRoster | null>(null);
   const [sessions, setSessions] = useState<KeyReleaseSession[]>([]);
 
-  const [centreCode, setCentreCode] = useState("");
-  const [centreName, setCentreName] = useState("");
-  const [centreLocation, setCentreLocation] = useState("");
-
   const [sealPaperId, setSealPaperId] = useState("");
   const [sealCentreCode, setSealCentreCode] = useState("");
 
@@ -45,13 +40,14 @@ export function CentresReleasePage() {
     setLoading(true);
     setError(null);
     try {
-      const [cList, pList, dList, kRoster, kSessions] = await Promise.all([
-        fetchExamCentres(),
+      const [cRes, pList, dList, kRoster, kSessions] = await Promise.all([
+        fetchExamCentres({ isActive: true, page: 1, pageSize: 100 }),
         fetchPapers(),
         fetchDistributions(),
         fetchKeyCustodianRoster(),
         fetchKeyReleaseSessions(),
       ]);
+      const cList = cRes.items;
       setCentres(cList);
       setPapers(pList);
       setDistributions(dList);
@@ -62,7 +58,7 @@ export function CentresReleasePage() {
       }
       const activeCentres = cList.filter((c) => c.is_active);
       if (activeCentres.length > 0 && !sealCentreCode) {
-        setSealCentreCode(activeCentres[0].code);
+        setSealCentreCode(activeCentres[0].centre_code);
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to load release console");
@@ -74,40 +70,6 @@ export function CentresReleasePage() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
-
-  const handleCreateCentre = async (e: FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setNotice(null);
-    setBusy(true);
-    try {
-      const created = await createExamCentre({
-        code: centreCode,
-        name: centreName,
-        location: centreLocation,
-      });
-      setCentreCode("");
-      setCentreName("");
-      setCentreLocation("");
-      setNotice(`Exam centre "${created.code}" registered.`);
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to register centre");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleToggleCentre = async (centre: ExamCentre) => {
-    setError(null);
-    setNotice(null);
-    try {
-      await updateExamCentre(centre.code, { is_active: !centre.is_active });
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to update centre");
-    }
-  };
 
   const handleSealPaper = async (e: FormEvent) => {
     e.preventDefault();
@@ -183,10 +145,18 @@ export function CentresReleasePage() {
     <div>
       <div className="page-header">
         <div>
-          <h2 className="page-title">Centres, Distribution & Shamir Key Release</h2>
+          <h2 className="page-title">Distribution & Shamir Key Release</h2>
           <p className="page-subtitle">
-            Manage examination centres, encrypt packages with AES-256-GCM, and authorize release via 3-of-5 Shamir Secret Sharing.
+            Encrypt paper packages with AES-256-GCM and authorize release via 3-of-5 Shamir Secret Sharing.
           </p>
+        </div>
+        <div className="actions-row">
+          <Link to="/admin/centres" className="btn">
+            Manage Exam Centres
+          </Link>
+          <Link to="/admin/assignments" className="btn">
+            Manage Assignments
+          </Link>
         </div>
       </div>
 
@@ -201,95 +171,13 @@ export function CentresReleasePage() {
         </div>
       )}
 
-      {/* Ordinary Administration: Centres & Sealed Packaging */}
-      <div className="panel">
-        <div className="panel-header">
-          <h3 className="panel-title">Examination Centres</h3>
-        </div>
-        <form className="filter-bar" onSubmit={(e) => void handleCreateCentre(e)}>
-          <div className="field">
-            <label htmlFor="centre_code">Centre Code</label>
-            <input
-              id="centre_code"
-              className="input"
-              value={centreCode}
-              onChange={(e) => setCentreCode(e.target.value)}
-              placeholder="CTR-EAST"
-              required
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="centre_name">Centre Name</label>
-            <input
-              id="centre_name"
-              className="input"
-              value={centreName}
-              onChange={(e) => setCentreName(e.target.value)}
-              placeholder="East Zone Exam Centre"
-              required
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="centre_location">Location</label>
-            <input
-              id="centre_location"
-              className="input"
-              value={centreLocation}
-              onChange={(e) => setCentreLocation(e.target.value)}
-              placeholder="Bengaluru East"
-              required
-            />
-          </div>
-          <button type="submit" className="btn btn-primary" disabled={busy}>
-            Add Centre
-          </button>
-        </form>
-
-        {!loading && (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Code</th>
-                  <th>Name</th>
-                  <th>Location</th>
-                  <th>Status</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {centres.map((c) => (
-                  <tr key={c.code}>
-                    <td className="mono">{c.code}</td>
-                    <td>{c.name}</td>
-                    <td>{c.location}</td>
-                    <td>
-                      <span className={c.is_active ? "badge badge-approved" : "badge badge-rejected"}>
-                        {c.is_active ? "ACTIVE" : "INACTIVE"}
-                      </span>
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => void handleToggleCentre(c)}
-                      >
-                        {c.is_active ? "Deactivate" : "Activate"}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
       <div className="panel">
         <div className="panel-header">
           <h3 className="panel-title">Encrypt & Seal Paper for Centre</h3>
         </div>
-        {papers.length === 0 ? (
+        {loading ? (
+          <p>Loading papers and active centres...</p>
+        ) : papers.length === 0 ? (
           <p>Generate an examination paper first before sealing a distribution package.</p>
         ) : (
           <form className="filter-bar" onSubmit={(e) => void handleSealPaper(e)}>
@@ -319,8 +207,8 @@ export function CentresReleasePage() {
                 {centres
                   .filter((c) => c.is_active)
                   .map((c) => (
-                    <option key={c.code} value={c.code}>
-                      {c.code} — {c.name}
+                    <option key={c.centre_code} value={c.centre_code}>
+                      {c.centre_code} — {c.name}
                     </option>
                   ))}
               </select>

@@ -4,6 +4,13 @@ export type QuestionStatus = "PENDING" | "APPROVED" | "REJECTED";
 export type CorrectOption = "A" | "B" | "C" | "D";
 export type DistributionStatus = "SEALED" | "RELEASED" | "REVOKED";
 export type KeySessionStatus = "OPEN" | "AUTHORIZED" | "RELEASED" | "EXPIRED";
+export type AssignmentStatus =
+  | "DRAFT"
+  | "SCHEDULED"
+  | "ACTIVE"
+  | "COMPLETED"
+  | "CANCELLED"
+  | "REVOKED";
 
 export interface User {
   username: string;
@@ -134,11 +141,202 @@ export interface PaperVerifyResult {
 }
 
 export interface ExamCentre {
-  code: string;
+  public_id: string;
+  centre_code: string;
   name: string;
-  location: string;
+  address: string;
+  city: string;
+  state: string;
+  country: string;
+  postal_code: string;
+  contact_person: string;
+  contact_email: string;
+  contact_phone: string;
   is_active: boolean;
+  active_assignment_count: number;
   created_at: string;
+  updated_at: string;
+  created_by_username: string | null;
+  updated_by_username: string | null;
+}
+
+export interface ExamCentreDetail extends ExamCentre {
+  assignment_status_counts: Record<string, number>;
+}
+
+export interface PaginatedExamCentres {
+  items: ExamCentre[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface ExamCentreCreatePayload {
+  centre_code: string;
+  name: string;
+  address: string;
+  city: string;
+  state: string;
+  country: string;
+  postal_code: string;
+  contact_person: string;
+  contact_email: string;
+  contact_phone: string;
+}
+
+export interface ExamCentreUpdatePayload {
+  name?: string;
+  address?: string;
+  city?: string;
+  state?: string;
+  country?: string;
+  postal_code?: string;
+  contact_person?: string;
+  contact_email?: string;
+  contact_phone?: string;
+}
+
+export interface ReleasePolicy {
+  notes?: string | null;
+  early_unlock_minutes?: number | null;
+  require_dual_custody?: boolean;
+  allow_late_entry_minutes?: number | null;
+}
+
+export interface EligibleBatch {
+  public_id: string;
+  config_public_id: string;
+  config_name: string;
+  config_version: number;
+  seed: number;
+  num_papers: number;
+  questions_per_paper: number;
+  job_status: string;
+  creator_username: string;
+  created_at: string;
+}
+
+export interface EligibleBatchPaper {
+  public_id: string;
+  paper_index: number | null;
+  manifest_content_hash: string;
+  paper_content_hash: string;
+  is_encrypted: boolean;
+  created_at: string;
+}
+
+export interface ExamSessionSummary {
+  public_id: string;
+  title: string;
+  exam_date: string;
+  start_utc: string;
+  end_utc: string;
+  timezone: string;
+  duration_minutes: number;
+  assignment_count: number;
+  created_by_username: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AssignmentStatusHistoryItem {
+  from_status: AssignmentStatus | null;
+  to_status: AssignmentStatus;
+  actor_username: string;
+  reason: string | null;
+  changed_at: string;
+}
+
+export interface AssignmentCentreRef {
+  public_id: string;
+  centre_code: string;
+  name: string;
+  city: string;
+  state: string;
+  country: string;
+  is_active: boolean;
+}
+
+export interface AssignmentSummary {
+  public_id: string;
+  status: AssignmentStatus;
+  exam_session: ExamSessionSummary;
+  centre: AssignmentCentreRef;
+  batch_public_id: string;
+  paper_public_id: string;
+  paper_index: number | null;
+  paper_content_hash_snapshot: string;
+  manifest_hash_snapshot: string;
+  release_policy: ReleasePolicy | null;
+  created_by_username: string;
+  updated_by_username: string | null;
+  revoked_by_username: string | null;
+  revoked_at: string | null;
+  revoke_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AssignmentDetail extends AssignmentSummary {
+  history: AssignmentStatusHistoryItem[];
+}
+
+export interface ExamSessionWithAssignments {
+  session: ExamSessionSummary;
+  assignments: AssignmentDetail[];
+}
+
+export interface PaginatedAssignments {
+  items: AssignmentSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface PaginatedExamSessions {
+  items: ExamSessionSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface ExamSessionCreatePayload {
+  title: string;
+  exam_date: string;
+  start_utc: string;
+  end_utc: string;
+  timezone: string;
+  duration_minutes: number;
+  batch_public_id: string;
+  centre_public_id: string;
+  paper_public_ids: string[];
+  release_policy?: ReleasePolicy | null;
+}
+
+export interface AddSessionAssignmentsPayload {
+  batch_public_id: string;
+  centre_public_id: string;
+  paper_public_ids: string[];
+  release_policy?: ReleasePolicy | null;
+}
+
+export interface ExamSessionUpdatePayload {
+  title?: string;
+  exam_date?: string;
+  start_utc?: string;
+  end_utc?: string;
+  timezone?: string;
+  duration_minutes?: number;
+}
+
+export interface AssignmentUpdatePayload {
+  centre_public_id?: string;
+  release_policy?: ReleasePolicy | null;
+  clear_release_policy?: boolean;
+  session?: ExamSessionUpdatePayload;
 }
 
 export interface PaperDistribution {

@@ -1,14 +1,28 @@
 import type {
+  AddSessionAssignmentsPayload,
+  AssignmentDetail,
+  AssignmentStatus,
+  AssignmentUpdatePayload,
   BatchEnqueueResponse,
   BatchPaperDetail,
-  ExamCentre,
+  EligibleBatch,
+  EligibleBatchPaper,
+  ExamCentreCreatePayload,
+  ExamCentreDetail,
+  ExamCentreUpdatePayload,
+  ExamSessionCreatePayload,
+  ExamSessionUpdatePayload,
+  ExamSessionWithAssignments,
   ExtendedPaperVerifyResult,
   GenerationConfig,
   GenerationConfigCreatePayload,
   JobStatusInfo,
   KeyCustodianRoster,
   KeyReleaseSession,
+  PaginatedAssignments,
   PaginatedAuditLogs,
+  PaginatedExamCentres,
+  PaginatedExamSessions,
   PaginatedQuestions,
   PaginatedSetterQuestions,
   PaperBatchDetail,
@@ -246,29 +260,236 @@ export function verifyPaper(paperId: number): Promise<PaperVerifyResult> {
   });
 }
 
-export function fetchExamCentres(): Promise<ExamCentre[]> {
-  return request<ExamCentre[]>("/api/admin/centres");
+export interface ExamCentreFilters {
+  search?: string;
+  isActive?: boolean;
+  state?: string;
+  country?: string;
+  sortBy?: string;
+  sortDir?: "asc" | "desc";
+  page?: number;
+  pageSize?: number;
 }
 
-export function createExamCentre(payload: {
-  code: string;
-  name: string;
-  location: string;
-}): Promise<ExamCentre> {
-  return request<ExamCentre>("/api/admin/centres", {
+export function fetchExamCentres(
+  filters: ExamCentreFilters = {}
+): Promise<PaginatedExamCentres> {
+  const params = new URLSearchParams();
+  if (filters.search) params.set("search", filters.search);
+  if (filters.isActive !== undefined) params.set("is_active", String(filters.isActive));
+  if (filters.state) params.set("state", filters.state);
+  if (filters.country) params.set("country", filters.country);
+  if (filters.sortBy) params.set("sort_by", filters.sortBy);
+  if (filters.sortDir) params.set("sort_dir", filters.sortDir);
+  params.set("page", String(filters.page ?? 1));
+  params.set("page_size", String(filters.pageSize ?? 20));
+  return request<PaginatedExamCentres>(`/api/admin/centres?${params.toString()}`);
+}
+
+export function fetchExamCentreDetail(centrePublicId: string): Promise<ExamCentreDetail> {
+  return request<ExamCentreDetail>(
+    `/api/admin/centres/${encodeURIComponent(centrePublicId)}`
+  );
+}
+
+export function createExamCentre(
+  payload: ExamCentreCreatePayload
+): Promise<ExamCentreDetail> {
+  return request<ExamCentreDetail>("/api/admin/centres", {
     method: "POST",
     body: JSON.stringify(payload),
   });
 }
 
 export function updateExamCentre(
-  code: string,
-  payload: { name?: string; location?: string; is_active?: boolean }
-): Promise<ExamCentre> {
-  return request<ExamCentre>(`/api/admin/centres/${encodeURIComponent(code)}`, {
-    method: "PATCH",
+  centrePublicId: string,
+  payload: ExamCentreUpdatePayload
+): Promise<ExamCentreDetail> {
+  return request<ExamCentreDetail>(
+    `/api/admin/centres/${encodeURIComponent(centrePublicId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function activateExamCentre(centrePublicId: string): Promise<ExamCentreDetail> {
+  return request<ExamCentreDetail>(
+    `/api/admin/centres/${encodeURIComponent(centrePublicId)}/activate`,
+    { method: "POST" }
+  );
+}
+
+export function deactivateExamCentre(
+  centrePublicId: string,
+  options: { confirm_revoke?: boolean; reason?: string } = {}
+): Promise<ExamCentreDetail> {
+  return request<ExamCentreDetail>(
+    `/api/admin/centres/${encodeURIComponent(centrePublicId)}/deactivate`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        confirm_revoke: Boolean(options.confirm_revoke),
+        ...(options.reason ? { reason: options.reason } : {}),
+      }),
+    }
+  );
+}
+
+export function fetchEligibleBatches(): Promise<EligibleBatch[]> {
+  return request<EligibleBatch[]>("/api/admin/assignments/eligible-batches");
+}
+
+export function fetchEligibleBatchPapers(
+  batchPublicId: string
+): Promise<EligibleBatchPaper[]> {
+  return request<EligibleBatchPaper[]>(
+    `/api/admin/assignments/eligible-batches/${encodeURIComponent(batchPublicId)}/papers`
+  );
+}
+
+export interface AssignmentFilters {
+  search?: string;
+  status?: AssignmentStatus;
+  centrePublicId?: string;
+  batchPublicId?: string;
+  sessionPublicId?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export function fetchAssignments(
+  filters: AssignmentFilters = {}
+): Promise<PaginatedAssignments> {
+  const params = new URLSearchParams();
+  if (filters.search) params.set("search", filters.search);
+  if (filters.status) params.set("status", filters.status);
+  if (filters.centrePublicId) params.set("centre_public_id", filters.centrePublicId);
+  if (filters.batchPublicId) params.set("batch_public_id", filters.batchPublicId);
+  if (filters.sessionPublicId) params.set("session_public_id", filters.sessionPublicId);
+  if (filters.dateFrom) params.set("date_from", filters.dateFrom);
+  if (filters.dateTo) params.set("date_to", filters.dateTo);
+  params.set("page", String(filters.page ?? 1));
+  params.set("page_size", String(filters.pageSize ?? 20));
+  return request<PaginatedAssignments>(`/api/admin/assignments?${params.toString()}`);
+}
+
+export function fetchAssignmentDetail(
+  assignmentPublicId: string
+): Promise<AssignmentDetail> {
+  return request<AssignmentDetail>(
+    `/api/admin/assignments/${encodeURIComponent(assignmentPublicId)}`
+  );
+}
+
+export function fetchExamSessions(page = 1, pageSize = 50): Promise<PaginatedExamSessions> {
+  const params = new URLSearchParams({
+    page: String(page),
+    page_size: String(pageSize),
+  });
+  return request<PaginatedExamSessions>(`/api/admin/exam-sessions?${params.toString()}`);
+}
+
+export function fetchExamSessionDetail(
+  sessionPublicId: string
+): Promise<ExamSessionWithAssignments> {
+  return request<ExamSessionWithAssignments>(
+    `/api/admin/exam-sessions/${encodeURIComponent(sessionPublicId)}`
+  );
+}
+
+export function createExamSessionWithAssignments(
+  payload: ExamSessionCreatePayload
+): Promise<ExamSessionWithAssignments> {
+  return request<ExamSessionWithAssignments>("/api/admin/exam-sessions", {
+    method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export function addAssignmentsToSession(
+  sessionPublicId: string,
+  payload: AddSessionAssignmentsPayload
+): Promise<ExamSessionWithAssignments> {
+  return request<ExamSessionWithAssignments>(
+    `/api/admin/exam-sessions/${encodeURIComponent(sessionPublicId)}/assignments`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function updateExamSession(
+  sessionPublicId: string,
+  payload: ExamSessionUpdatePayload
+): Promise<ExamSessionWithAssignments> {
+  return request<ExamSessionWithAssignments>(
+    `/api/admin/exam-sessions/${encodeURIComponent(sessionPublicId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function updateAssignment(
+  assignmentPublicId: string,
+  payload: AssignmentUpdatePayload
+): Promise<AssignmentDetail> {
+  return request<AssignmentDetail>(
+    `/api/admin/assignments/${encodeURIComponent(assignmentPublicId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function transitionAssignmentStatus(
+  assignmentPublicId: string,
+  targetStatus: AssignmentStatus,
+  reason?: string
+): Promise<AssignmentDetail> {
+  return request<AssignmentDetail>(
+    `/api/admin/assignments/${encodeURIComponent(assignmentPublicId)}/transition`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        target_status: targetStatus,
+        ...(reason ? { reason } : {}),
+      }),
+    }
+  );
+}
+
+export function cancelAssignment(
+  assignmentPublicId: string,
+  reason?: string
+): Promise<AssignmentDetail> {
+  return request<AssignmentDetail>(
+    `/api/admin/assignments/${encodeURIComponent(assignmentPublicId)}/cancel`,
+    {
+      method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
+    }
+  );
+}
+
+export function revokeAssignment(
+  assignmentPublicId: string,
+  reason: string
+): Promise<AssignmentDetail> {
+  return request<AssignmentDetail>(
+    `/api/admin/assignments/${encodeURIComponent(assignmentPublicId)}/revoke`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }
+  );
 }
 
 export function fetchDistributions(): Promise<PaperDistribution[]> {

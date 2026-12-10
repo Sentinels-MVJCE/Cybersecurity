@@ -4,8 +4,13 @@ import { ProtectedRoute } from "./components/ProtectedRoute";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { AdminDashboardPage } from "./pages/AdminDashboardPage";
 import { AdminManagePage } from "./pages/AdminManagePage";
+import { AssignmentDetailPage } from "./pages/AssignmentDetailPage";
+import { AssignmentsListPage } from "./pages/AssignmentsListPage";
+import { AssignmentWizardPage } from "./pages/AssignmentWizardPage";
 import { AuditLogsPage } from "./pages/AuditLogsPage";
 import { BatchPaperDetailsPage } from "./pages/BatchPaperDetailsPage";
+import { CentreDetailPage } from "./pages/CentreDetailPage";
+import { CentresListPage } from "./pages/CentresListPage";
 import { CentresReleasePage } from "./pages/CentresReleasePage";
 import { LoginPage } from "./pages/LoginPage";
 import { PaperDetailsPage } from "./pages/PaperDetailsPage";
@@ -51,6 +56,14 @@ export function AppRoutes() {
           <Route
             path="/admin/batch-papers/:paperPublicId"
             element={<BatchPaperDetailsPage />}
+          />
+          <Route path="/admin/centres" element={<CentresListPage />} />
+          <Route path="/admin/centres/:centrePublicId" element={<CentreDetailPage />} />
+          <Route path="/admin/assignments" element={<AssignmentsListPage />} />
+          <Route path="/admin/assignments/new" element={<AssignmentWizardPage />} />
+          <Route
+            path="/admin/assignments/:assignmentPublicId"
+            element={<AssignmentDetailPage />}
           />
           <Route path="/admin/release" element={<CentresReleasePage />} />
           <Route path="/admin/audit" element={<AuditLogsPage />} />

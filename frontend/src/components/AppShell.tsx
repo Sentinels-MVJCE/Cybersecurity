@@ -17,7 +17,9 @@ const ADMIN_NAV: NavItem[] = [
   { to: "/admin/questions", label: "Question Bank" },
   { to: "/admin/manage", label: "Setters & Topics" },
   { to: "/admin/papers", label: "Paper Generator" },
-  { to: "/admin/release", label: "Centres & Key Release" },
+  { to: "/admin/centres", label: "Exam Centres" },
+  { to: "/admin/assignments", label: "Exam Assignments" },
+  { to: "/admin/release", label: "Key Release" },
   { to: "/admin/audit", label: "Audit Logs" },
 ];
 

@@ -1,4 +1,4 @@
-import type { QuestionStatus } from "../api/types";
+import type { AssignmentStatus, QuestionStatus } from "../api/types";
 
 export function StatusBadge({ status }: { status: QuestionStatus }) {
   const cls =
@@ -7,6 +7,18 @@ export function StatusBadge({ status }: { status: QuestionStatus }) {
       : status === "REJECTED"
         ? "badge badge-rejected"
         : "badge badge-pending";
+  return <span className={cls}>{status}</span>;
+}
+
+export function AssignmentStatusBadge({ status }: { status: AssignmentStatus }) {
+  const cls =
+    status === "ACTIVE" || status === "COMPLETED"
+      ? "badge badge-approved"
+      : status === "REVOKED" || status === "CANCELLED"
+        ? "badge badge-rejected"
+        : status === "SCHEDULED"
+          ? "badge badge-pending"
+          : "badge badge-neutral";
   return <span className={cls}>{status}</span>;
 }
 
