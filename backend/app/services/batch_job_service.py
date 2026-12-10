@@ -244,13 +244,17 @@ def get_generation_config_by_public_id(db: Session, public_id: str) -> Generatio
 def _load_eligible_snapshot(
     db: Session,
     config_spec: BatchConfigSpec,
+    *,
+    ignore_cache: bool = True,
 ) -> tuple[list[EligibleQuestion], dict[int, str], str]:
     from app.services import quarantine_service
 
     topics = list(db.scalars(select(Topic).order_by(Topic.id.asc())).all())
     topic_names = {t.id: t.name for t in topics}
 
-    rows = quarantine_service.get_eligible_questions_for_generation(db)
+    rows = quarantine_service.get_eligible_questions_for_generation(
+        db, ignore_cache=ignore_cache
+    )
 
     eligible: list[EligibleQuestion] = []
     snapshot_inputs: list[SnapshotQuestionInput] = []

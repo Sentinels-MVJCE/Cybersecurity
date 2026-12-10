@@ -1102,6 +1102,8 @@ def admin_insert_question_in_paper(
         action=QuestionEditAction.INSERT,
     )
     _refresh_paper_manifest_after_edit(db, paper=paper, actor=admin)
+    from app.services import quarantine_service
+
     quarantine_service.invalidate_question_pool_cache()
     db.commit()
 
@@ -1224,6 +1226,8 @@ def admin_edit_question_in_paper(
         action=QuestionEditAction.EDIT,
     )
     _refresh_paper_manifest_after_edit(db, paper=paper, actor=admin)
+    from app.services import quarantine_service
+
     quarantine_service.invalidate_question_pool_cache()
     db.commit()
 
@@ -1303,6 +1307,8 @@ def admin_delete_question_from_paper(
         action=QuestionEditAction.DELETE,
     )
     _refresh_paper_manifest_after_edit(db, paper=paper, actor=admin)
+    from app.services import quarantine_service
+
     quarantine_service.invalidate_question_pool_cache()
     db.commit()
     return resolve_paper_by_ref(db, paper.public_id)

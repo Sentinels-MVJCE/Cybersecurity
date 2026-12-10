@@ -201,7 +201,7 @@ def check_batch_feasibility(
         if pool_size < quota:
             diff_counts = Counter(q.difficulty for q in pool)
             raise InfeasibleBatchError(
-                f"Topic '{t_name}': eligible questions ({pool_size}) < required per topic ({quota}); "
+                f"Topic '{t_name}': eligible approved questions ({pool_size}) < required per topic ({quota}); "
                 f"by difficulty: EASY={diff_counts.get('EASY', 0)}, "
                 f"MEDIUM={diff_counts.get('MEDIUM', 0)}, HARD={diff_counts.get('HARD', 0)}"
             )

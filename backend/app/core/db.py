@@ -68,6 +68,9 @@ def reset_db_globals() -> None:
         _engine.dispose()
     _engine = None
     _session_factory = None
+    from app.services import quarantine_service
+
+    quarantine_service.invalidate_question_pool_cache()
 
 
 def get_db() -> Generator[Session, None, None]:

@@ -90,7 +90,7 @@ ALLOWED_SECURITY_TRANSITIONS: dict[QuestionSecurityStatus, set[QuestionSecurityS
 # ALWAYS bypassed during pre-persist validation immediately before DB writes).
 _CACHE_LOCK = threading.Lock()
 _CACHE_EPOCH = 0
-_ELIGIBLE_ID_CACHE: dict[tuple[str, str, str], tuple[int, tuple[int, ...]]] = {}
+_ELIGIBLE_ID_CACHE: dict[tuple[str, str, str, str], tuple[int, tuple[int, ...]]] = {}
 
 
 def invalidate_question_pool_cache() -> None:
@@ -179,8 +179,9 @@ def get_eligible_questions_for_generation(
     """Load eligible questions via the single eligibility predicate, honoring cache when allowed."""
     settings = get_settings()
     policy = settings.suspected_policy.upper()
+    db_url = settings.database_url
     topic_key = ",".join(str(t) for t in sorted(set(topic_ids))) if topic_ids else "*"
-    cache_key = (policy, topic_key, required_status.value)
+    cache_key = (db_url, policy, topic_key, required_status.value)
 
     cached_ids: tuple[int, ...] | None = None
     if not ignore_cache:
