@@ -18,6 +18,7 @@ from app.models import (
     Question,
     QuestionEditAction,
     QuestionEditHistory,
+    QuestionSecurityStatus,
     QuestionStatus,
     QuestionVersionFingerprint,
     Topic,
@@ -334,6 +335,18 @@ def create_question(
     if existing is not None:
         raise DuplicateQuestionError("A duplicate question already exists in the question bank")
 
+    from app.services import quarantine_service
+
+    dup_flag_status, dup_flag_details = quarantine_service.screen_question_against_blocked(
+        db,
+        text=payload.text,
+        option_a=payload.option_a,
+        option_b=payload.option_b,
+        option_c=payload.option_c,
+        option_d=payload.option_d,
+        actor=setter,
+    )
+
     replaces_q_id: int | None = None
     if payload.replaces_question_public_id is not None or payload.replaces_question_id is not None:
         target_q: Question | None = None
@@ -355,12 +368,23 @@ def create_question(
                 "replaces_question_public_id",
                 "Referenced leaked question does not exist",
             )
-        if target_q.status not in {QuestionStatus.LEAKED, QuestionStatus.LOCKED}:
+        if (
+            target_q.status not in {QuestionStatus.LEAKED, QuestionStatus.LOCKED}
+            and getattr(target_q, "security_status", None)
+            not in {
+                QuestionSecurityStatus.SUSPECTED,
+                QuestionSecurityStatus.QUARANTINED,
+                QuestionSecurityStatus.PERMANENTLY_BLOCKED,
+            }
+        ):
             raise FieldValidationError(
                 "replaces_question_public_id",
-                "Replacement questions may only target a LEAKED or LOCKED question",
+                "Replacement questions may only target a LEAKED/LOCKED or SUSPECTED/QUARANTINED/PERMANENTLY_BLOCKED question",
             )
         replaces_q_id = target_q.id
+        replaces_q_pub = target_q.public_id
+    else:
+        replaces_q_pub = None
 
     now = utc_now()
     question = Question(
@@ -380,6 +404,8 @@ def create_question(
         reviewed_at=None,
         rejection_reason=None,
         replaces_question_id=replaces_q_id,
+        duplicate_flag_status=dup_flag_status,
+        duplicate_flag_details_json=dup_flag_details,
         author_user_id=setter.id,
         acting_session_id=session_id,
         source_ip=source_ip,
@@ -414,7 +440,7 @@ def create_question(
     record_question_version_fingerprint(db, question=question, edit_history_id=hist_row.id)
     record_audit_event(
         db,
-        event_type="QUESTION_SUBMITTED",
+        event_type="QUESTION_REPLACEMENT_CREATED" if replaces_q_id else "QUESTION_SUBMITTED",
         actor_user_id=setter.id,
         actor_username=setter.username,
         target_type="QUESTION",
@@ -422,6 +448,8 @@ def create_question(
         details={
             "topic": topic.name,
             "difficulty": payload.difficulty.value,
+            "replaces_question_public_id": replaces_q_pub,
+            "duplicate_flag_status": dup_flag_status,
             "author_user_id": setter.id,
             "acting_session_id": session_id,
             "source_ip": source_ip,
@@ -429,6 +457,7 @@ def create_question(
             "created_via": CreatedVia.SETTER.value,
         },
     )
+    quarantine_service.invalidate_question_pool_cache()
     db.commit()
 
     return db.scalar(_question_query_with_relations().where(Question.id == question.id))  # type: ignore[return-value]
@@ -505,6 +534,24 @@ def update_setter_question_by_public_id(
         raise NotFoundError("Question not found")
     if question.setter_id != setter.id:
         raise ForbiddenError("You are not authorized to modify another setter's question")
+    if getattr(question, "security_status", QuestionSecurityStatus.ACTIVE) != QuestionSecurityStatus.ACTIVE:
+        from app.services import quarantine_service
+
+        record_audit_event(
+            db,
+            event_type="COMPROMISED_QUESTION_GENERATION_REJECTED",
+            actor_user_id=setter.id,
+            actor_username=setter.username,
+            target_type="QUESTION",
+            target_ref=question.public_id,
+            details={
+                "previous_status": question.security_status.value,
+                "new_status": question.security_status.value,
+                "reason": "setter_edit_restricted_question",
+            },
+        )
+        db.commit()
+        raise ForbiddenError(quarantine_service.SETTER_RESTRICTED_MESSAGE)
     if question.status in {QuestionStatus.APPROVED, QuestionStatus.LOCKED, QuestionStatus.LEAKED}:
         raise InvalidStateError(
             f"{question.status.value} questions are immutable and cannot be edited"
@@ -533,6 +580,21 @@ def update_setter_question_by_public_id(
     )
     if duplicate_id is not None:
         raise DuplicateQuestionError("A duplicate question already exists in the question bank")
+
+    from app.services import quarantine_service
+
+    dup_flag_status, dup_flag_details = quarantine_service.screen_question_against_blocked(
+        db,
+        text=payload.text,
+        option_a=payload.option_a,
+        option_b=payload.option_b,
+        option_c=payload.option_c,
+        option_d=payload.option_d,
+        actor=setter,
+        ignore_question_id=question.id,
+    )
+    question.duplicate_flag_status = dup_flag_status
+    question.duplicate_flag_details_json = dup_flag_details
 
     question.topic_id = payload.topic_id
     question.difficulty = payload.difficulty
@@ -656,6 +718,14 @@ def approve_question(db: Session, *, question_id: int, admin: User) -> Question:
         raise NotFoundError("Question not found")
     if question.setter_id == admin.id:
         raise ForbiddenError("Administrators cannot approve questions they authored")
+    if getattr(question, "security_status", QuestionSecurityStatus.ACTIVE) != QuestionSecurityStatus.ACTIVE:
+        raise InvalidStateError(
+            f"Questions with security_status={question.security_status.value} cannot be approved via ordinary endpoints"
+        )
+    if getattr(question, "duplicate_flag_status", "NONE") == "FLAGGED":
+        raise InvalidStateError(
+            "Approval blocked while an unreviewed derivative/duplicate flag exists on this question"
+        )
     if question.status == QuestionStatus.APPROVED:
         raise InvalidStateError("Approved questions are immutable")
     if question.status != QuestionStatus.PENDING:
@@ -676,6 +746,9 @@ def approve_question(db: Session, *, question_id: int, admin: User) -> Question:
         target_ref=str(question.id),
         details={"setter": question.setter.username},
     )
+    from app.services import quarantine_service
+
+    quarantine_service.invalidate_question_pool_cache()
     db.commit()
     return db.scalar(_question_query_with_relations().where(Question.id == question_id))  # type: ignore[return-value]
 
@@ -703,6 +776,10 @@ def reject_question(
         raise NotFoundError("Question not found")
     if question.setter_id == admin.id:
         raise ForbiddenError("Administrators cannot review questions they authored")
+    if getattr(question, "security_status", QuestionSecurityStatus.ACTIVE) != QuestionSecurityStatus.ACTIVE:
+        raise InvalidStateError(
+            f"Questions with security_status={question.security_status.value} cannot be modified via ordinary endpoints"
+        )
     if question.status == QuestionStatus.APPROVED:
         raise InvalidStateError("Approved questions are immutable")
     if question.status != QuestionStatus.PENDING:

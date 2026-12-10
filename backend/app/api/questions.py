@@ -112,3 +112,24 @@ def update_question(
         return to_setter_question_out(question)
     except ServiceError as exc:
         raise handle_service_error(exc) from exc
+
+
+@router.post("/{public_id}/check-availability")
+def check_question_availability(
+    public_id: str,
+    payload: dict[str, str] | None = None,
+    current_user: User = Depends(require_setter),
+    db: Session = Depends(get_db),
+):
+    from app.services import quarantine_service
+
+    paper_public_id = payload.get("paper_public_id") if isinstance(payload, dict) else None
+    try:
+        return quarantine_service.check_setter_question_availability(
+            db,
+            question_public_id=public_id,
+            setter=current_user,
+            paper_public_id=paper_public_id,
+        )
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc

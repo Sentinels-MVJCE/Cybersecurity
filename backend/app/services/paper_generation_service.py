@@ -89,20 +89,26 @@ def generate_paper(
 
     eligible_by_topic: list[tuple[Topic, list[tuple[int, int]]]] = []
     insufficient_details: list[str] = []
+    from app.services import quarantine_service
+
     for topic in topics:
-        rows = db.execute(
-            select(Question.id, Question.setter_id)
-            .where(
-                Question.topic_id == topic.id,
-                Question.status == cfg.required_status,
-            )
-            .order_by(Question.id.asc())
-        ).all()
+        eligible_qs = quarantine_service.get_eligible_questions_for_generation(
+            db,
+            required_status=cfg.required_status,
+            topic_ids=[topic.id],
+        )
+        rows = sorted(((q.id, q.setter_id) for q in eligible_qs), key=lambda pair: pair[0])
         if len(rows) >= cfg.per_topic_quota:
-            eligible_by_topic.append((topic, [(r.id, r.setter_id) for r in rows]))
+            eligible_by_topic.append((topic, rows))
         else:
             insufficient_details.append(
-                f"{topic.name} ({len(rows)}/{cfg.per_topic_quota})"
+                quarantine_service.build_topic_difficulty_shortfall_detail(
+                    db,
+                    topic_id=topic.id,
+                    topic_name=topic.name,
+                    required_quota=cfg.per_topic_quota,
+                    available_count=len(rows),
+                )
             )
 
     if len(eligible_by_topic) < topics_needed:
@@ -145,6 +151,14 @@ def generate_paper(
 
     rng.shuffle(selected_ids)
     generated_at = utc_now()
+
+    creator = db.get(User, created_by_user_id)
+    quarantine_service.assert_questions_eligible_before_persist(
+        db,
+        question_ids=selected_ids,
+        required_status=cfg.required_status,
+        actor=creator,
+    )
 
     paper = Paper(
         created_by=created_by_user_id,

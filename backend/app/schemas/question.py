@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.models import Difficulty, QuestionStatus
+from app.models import Difficulty, QuestionSecurityStatus, QuestionStatus
 
 
 def _clean_text(value: str) -> str:
@@ -176,6 +176,8 @@ class SetterQuestionOut(BaseModel):
     status: QuestionStatus
     rejection_reason: str | None
     replaces_question_public_id: str | None = None
+    security_status: QuestionSecurityStatus = QuestionSecurityStatus.ACTIVE
+    security_restriction_message: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -210,6 +212,12 @@ class QuestionOut(BaseModel):
     rejection_reason: str | None
     replaces_question_id: int | None = None
     replaces_question_public_id: str | None = None
+    security_status: QuestionSecurityStatus = QuestionSecurityStatus.ACTIVE
+    quarantined_at: datetime | None = None
+    quarantine_reason: str | None = None
+    permanently_blocked_at: datetime | None = None
+    duplicate_flag_status: str = "NONE"
+    duplicate_flag_details_json: str | None = None
     author_username: str | None = None
     acting_session_id: str | None = None
     source_ip: str | None = None

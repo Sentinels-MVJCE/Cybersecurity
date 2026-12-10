@@ -22,7 +22,8 @@ from app.schemas.investigation import (
     LeakInvestigationSummaryOut,
     QuestionProvenanceOut,
 )
-from app.services import investigation_service
+from app.schemas.quarantine import ConfirmLeakRequest, ConfirmLeakResponseOut
+from app.services import investigation_service, quarantine_service
 from app.services.exceptions import ServiceError
 
 router = APIRouter(
@@ -136,6 +137,35 @@ def transition_investigation_case(
             db, case_public_id=case_public_id
         )
         return LeakInvestigationDetailOut(**detail)
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.post(
+    "/cases/{case_public_id}/confirm-leak",
+    response_model=ConfirmLeakResponseOut,
+)
+def confirm_leak_on_investigation_case(
+    case_public_id: str,
+    payload: ConfirmLeakRequest,
+    x_admin_edit_token: str | None = Header(default=None, alias="X-Admin-Edit-Token"),
+    ctx: SessionContext = Depends(get_session_context),
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> ConfirmLeakResponseOut:
+    try:
+        res = quarantine_service.confirm_leak_on_case(
+            db,
+            case_public_id=case_public_id,
+            disposition=payload.disposition,
+            reason=payload.reason,
+            question_public_id=payload.question_public_id,
+            version_number=payload.version_number,
+            actor=current_admin,
+            ctx=ctx,
+            raw_edit_token=x_admin_edit_token,
+        )
+        return ConfirmLeakResponseOut(**res)
     except ServiceError as exc:
         raise handle_service_error(exc) from exc
 

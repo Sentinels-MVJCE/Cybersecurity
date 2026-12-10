@@ -27,6 +27,7 @@ from app.models import (
     Question,
     QuestionEditAction,
     QuestionEditHistory,
+    QuestionSecurityStatus,
     QuestionStatus,
     StepupAttemptCounter,
     StepupScopeType,
@@ -1006,6 +1007,22 @@ def admin_insert_question_in_paper(
     if db.scalar(select(Question.id).where(Question.normalized_hash == norm_hash)) is not None:
         raise DuplicateQuestionError("A duplicate question already exists in the question bank")
 
+    from app.services import quarantine_service
+
+    dup_flag_status, dup_flag_details = quarantine_service.screen_question_against_blocked(
+        db,
+        text=payload.text,
+        option_a=payload.option_a,
+        option_b=payload.option_b,
+        option_c=payload.option_c,
+        option_d=payload.option_d,
+        actor=admin,
+    )
+    if dup_flag_status == "FLAGGED":
+        raise InvalidStateError(
+            "Submitted content triggered a derivative near-match against a compromised question; review in Compromised Questions first"
+        )
+
     now = utc_now()
     question = Question(
         public_id=new_uuid(),
@@ -1085,6 +1102,7 @@ def admin_insert_question_in_paper(
         action=QuestionEditAction.INSERT,
     )
     _refresh_paper_manifest_after_edit(db, paper=paper, actor=admin)
+    quarantine_service.invalidate_question_pool_cache()
     db.commit()
 
     refreshed_q = question_service.get_question_for_user(db, question.id, admin)
@@ -1129,6 +1147,10 @@ def admin_edit_question_in_paper(
     assert question is not None
     if question.status in {QuestionStatus.LEAKED, QuestionStatus.LOCKED}:
         raise InvalidStateError(f"Cannot edit question in {question.status.value} state")
+    if getattr(question, "security_status", QuestionSecurityStatus.ACTIVE) != QuestionSecurityStatus.ACTIVE:
+        raise InvalidStateError(
+            f"Cannot edit compromised question in security_status={question.security_status.value}"
+        )
 
     question_service._ensure_active_topic(db, payload.topic_id)
     norm_hash = question_service.compute_question_normalized_hash(
@@ -1202,6 +1224,7 @@ def admin_edit_question_in_paper(
         action=QuestionEditAction.EDIT,
     )
     _refresh_paper_manifest_after_edit(db, paper=paper, actor=admin)
+    quarantine_service.invalidate_question_pool_cache()
     db.commit()
 
     refreshed_q = question_service.get_question_for_user(db, question.id, admin)
@@ -1280,6 +1303,7 @@ def admin_delete_question_from_paper(
         action=QuestionEditAction.DELETE,
     )
     _refresh_paper_manifest_after_edit(db, paper=paper, actor=admin)
+    quarantine_service.invalidate_question_pool_cache()
     db.commit()
     return resolve_paper_by_ref(db, paper.public_id)
 
@@ -1314,6 +1338,11 @@ ALERT_EVENT_TYPES = (
     "MULTIPLE_LEAK_REPORTS",
     "INVESTIGATION_STATUS_CHANGED",
     "INVESTIGATION_HOOK_FAILED",
+    "QUESTION_QUARANTINED",
+    "QUESTION_PERMANENTLY_BLOCKED",
+    "COMPROMISED_QUESTION_GENERATION_REJECTED",
+    "AFFECTED_PAPER_IDENTIFIED",
+    "QUESTION_DERIVATIVE_FLAGGED",
 )
 
 

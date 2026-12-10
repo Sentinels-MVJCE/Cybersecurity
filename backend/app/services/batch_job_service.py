@@ -11,6 +11,7 @@ from dataclasses import asdict
 from sqlalchemy import func, insert, select
 from sqlalchemy.orm import Session, joinedload
 
+from app.core.config import get_settings
 from app.core.db import get_session_factory
 from app.models import (
     GenerationConfig,
@@ -108,6 +109,7 @@ def _config_to_spec(cfg: GenerationConfig) -> BatchConfigSpec:
         usage_cap_buffer=cfg.usage_cap_buffer,
         max_pairwise_overlap=cfg.max_pairwise_overlap,
         overlap_is_hard=cfg.overlap_is_hard,
+        suspected_policy=get_settings().suspected_policy,
     )
 
 
@@ -243,19 +245,12 @@ def _load_eligible_snapshot(
     db: Session,
     config_spec: BatchConfigSpec,
 ) -> tuple[list[EligibleQuestion], dict[int, str], str]:
+    from app.services import quarantine_service
+
     topics = list(db.scalars(select(Topic).order_by(Topic.id.asc())).all())
     topic_names = {t.id: t.name for t in topics}
 
-    rows = list(
-        db.scalars(
-            select(Question)
-            .options(joinedload(Question.topic), joinedload(Question.setter))
-            .where(Question.status == QuestionStatus.APPROVED)
-            .order_by(Question.public_id.asc(), Question.id.asc())
-        )
-        .unique()
-        .all()
-    )
+    rows = quarantine_service.get_eligible_questions_for_generation(db)
 
     eligible: list[EligibleQuestion] = []
     snapshot_inputs: list[SnapshotQuestionInput] = []
@@ -283,6 +278,8 @@ def _load_eligible_snapshot(
                 option_c=q.option_c,
                 option_d=q.option_d,
                 correct_option=q.correct_option,
+                security_status=q.security_status.value,
+                has_confirmed_leak=False,
             )
         )
         snapshot_inputs.append(
@@ -358,11 +355,14 @@ def execute_batch_job_in_session(
     )
 
     # Prepare all manifests, SHA-256 fingerprints, and optional AES-256-GCM payloads in memory
+    from app.services.batch_generation_service import is_eligible_question_record
+
     sorted_eligible = sorted(
         (
             q
             for q in eligible
-            if q.status == "APPROVED" and q.topic_id in config_spec.topic_quotas
+            if is_eligible_question_record(q, suspected_policy=config_spec.suspected_policy)
+            and q.topic_id in config_spec.topic_quotas
         ),
         key=lambda q: (q.public_id, q.id),
     )
@@ -474,6 +474,16 @@ def execute_batch_job_in_session(
             encrypted_payload_nonce_b64=enc_pnonce,
         )
         prepared_papers.append((paper_row, [sorted_eligible[idx].id for idx in q_indices]))
+
+    # Pre-persist check ignores any cache and re-verifies every selected question directly against DB
+    from app.services import quarantine_service
+
+    all_selected_qids = [
+        qid for _paper_row, qids in prepared_papers for qid in qids
+    ]
+    quarantine_service.assert_questions_eligible_before_persist(
+        db, question_ids=all_selected_qids, actor=actor
+    )
 
     # Persist the entire validated batch in ONE single transaction
     db.add(batch)

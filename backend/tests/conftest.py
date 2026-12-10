@@ -73,6 +73,7 @@ def test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         "BACKUP_STORAGE_DIR": str((tmp_path / "backups").resolve()),
         "SYNC_EXPORT_DIR": str((tmp_path / "sync_bundles").resolve()),
         "EVIDENCE_STORAGE_DIR": str((tmp_path / "evidence_vault").resolve()),
+        "SUSPECTED_POLICY": "EXCLUDE",
         "BACKUP_SAVE_INTERVAL": "2",
         "LAN_STRICT_ORIGIN_CHECK": "false",
     }

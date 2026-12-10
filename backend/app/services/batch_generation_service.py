@@ -52,6 +52,25 @@ class EligibleQuestion:
     option_c: str
     option_d: str
     correct_option: str
+    security_status: str = "ACTIVE"
+    has_confirmed_leak: bool = False
+
+
+def is_eligible_question_record(
+    q: EligibleQuestion,
+    *,
+    suspected_policy: str = "EXCLUDE",
+) -> bool:
+    """Pure equivalent of the single eligibility gate for decoupled batch generation/validation."""
+    if q.status != "APPROVED":
+        return False
+    if q.has_confirmed_leak:
+        return False
+    if q.security_status == "ACTIVE":
+        return True
+    if q.security_status == "SUSPECTED" and suspected_policy.upper() == "ALLOW":
+        return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -68,6 +87,7 @@ class BatchConfigSpec:
     usage_cap_buffer: int = 2
     max_pairwise_overlap: int | None = None
     overlap_is_hard: bool = False
+    suspected_policy: str = "EXCLUDE"
 
 
 @dataclass(frozen=True)
@@ -154,7 +174,11 @@ def check_batch_feasibility(
             f"sum of per-topic quotas ({quota_sum})"
         )
 
-    approved = [q for q in questions if q.status == "APPROVED"]
+    approved = [
+        q
+        for q in questions
+        if is_eligible_question_record(q, suspected_policy=config.suspected_policy)
+    ]
     by_topic: dict[int, list[EligibleQuestion]] = {tid: [] for tid in config.topic_quotas}
     for q in approved:
         if q.topic_id in by_topic:
@@ -175,8 +199,11 @@ def check_batch_feasibility(
         pool = by_topic.get(tid, [])
         pool_size = len(pool)
         if pool_size < quota:
+            diff_counts = Counter(q.difficulty for q in pool)
             raise InfeasibleBatchError(
-                f"Topic '{t_name}': approved questions ({pool_size}) < required per topic ({quota})"
+                f"Topic '{t_name}': eligible questions ({pool_size}) < required per topic ({quota}); "
+                f"by difficulty: EASY={diff_counts.get('EASY', 0)}, "
+                f"MEDIUM={diff_counts.get('MEDIUM', 0)}, HARD={diff_counts.get('HARD', 0)}"
             )
 
         setter_counts_in_topic = Counter(q.setter_id for q in pool)
@@ -319,9 +346,12 @@ def validate_batch_independently(
             q = questions_by_id.get(qid)
             if q is None:
                 raise BatchValidationError(f"Paper {p_idx + 1} references unknown question {qid}")
-            if q.status != "APPROVED":
+            if not is_eligible_question_record(
+                q, suspected_policy=config.suspected_policy
+            ):
                 raise BatchValidationError(
-                    f"Paper {p_idx + 1} contains non-APPROVED question ({q.public_id}: {q.status})"
+                    f"Paper {p_idx + 1} contains security-ineligible question "
+                    f"({q.public_id}: status={q.status}, security_status={q.security_status})"
                 )
             topic_counts[q.topic_id] += 1
             setter_counts[q.setter_id] += 1

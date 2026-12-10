@@ -24,6 +24,7 @@ from app.models import (
     PaperBatch,
     PaperDistribution,
     Question,
+    QuestionSecurityStatus,
     SigningKey,
     User,
 )
@@ -86,6 +87,9 @@ from app.services.exceptions import (
 
 def to_setter_question_out(question: Question) -> SetterQuestionOut:
     """Serialize a question for Setters without exposing internal Question/Setter IDs."""
+    from app.services.quarantine_service import SETTER_RESTRICTED_MESSAGE
+
+    sec = getattr(question, "security_status", QuestionSecurityStatus.ACTIVE)
     return SetterQuestionOut(
         public_id=question.public_id,
         topic_id=question.topic_id,
@@ -101,6 +105,10 @@ def to_setter_question_out(question: Question) -> SetterQuestionOut:
         rejection_reason=question.rejection_reason,
         replaces_question_public_id=(
             question.replaces_question.public_id if question.replaces_question else None
+        ),
+        security_status=sec,
+        security_restriction_message=(
+            SETTER_RESTRICTED_MESSAGE if sec != QuestionSecurityStatus.ACTIVE else None
         ),
         created_at=question.created_at,
         updated_at=question.updated_at,
@@ -131,6 +139,12 @@ def to_question_out(question: Question) -> QuestionOut:
         replaces_question_public_id=(
             question.replaces_question.public_id if question.replaces_question else None
         ),
+        security_status=getattr(question, "security_status", QuestionSecurityStatus.ACTIVE),
+        quarantined_at=getattr(question, "quarantined_at", None),
+        quarantine_reason=getattr(question, "quarantine_reason", None),
+        permanently_blocked_at=getattr(question, "permanently_blocked_at", None),
+        duplicate_flag_status=getattr(question, "duplicate_flag_status", "NONE"),
+        duplicate_flag_details_json=getattr(question, "duplicate_flag_details_json", None),
         author_username=(
             question.author.username
             if getattr(question, "author", None) is not None

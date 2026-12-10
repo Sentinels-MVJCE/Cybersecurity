@@ -29,6 +29,7 @@ from app.models import (
     PaperBatch,
     PaperQuestion,
     Question,
+    QuestionSecurityStatus,
     QuestionStatus,
     ReleaseStatus,
     User,
@@ -236,6 +237,18 @@ def report_leak_and_lock(
     # 3. Execute lock + wipe + revoke + audit inside ONE transaction
     question.status = QuestionStatus.LEAKED
     question.updated_at = now
+    if getattr(question, "security_status", None) == QuestionSecurityStatus.ACTIVE:
+        from app.services import quarantine_service
+
+        quarantine_service.transition_question_security_status(
+            db,
+            question=question,
+            target_status=QuestionSecurityStatus.SUSPECTED,
+            actor=reporter_user,
+            reason=f"Share-Tripwire / Leak lock ({source.value}): {clean_reason}",
+            paper_id=target_papers[0].id if target_papers else None,
+            allow_system_suspected=True,
+        )
 
     locked_papers: list[str] = []
     revoked_pkg_pubs: list[str] = []
@@ -630,6 +643,44 @@ def unlock_with_replacement(
             f"Replacement question must be APPROVED before unlock (current status: {replacement.status.value})"
         )
 
+    from app.services import quarantine_service
+
+    ok_elig, why_inelig = quarantine_service.is_question_eligible_for_generation(
+        db, replacement
+    )
+    if not ok_elig:
+        raise InvalidStateError(f"Replacement question is not eligible: {why_inelig}")
+
+    if report.question.security_status in {
+        QuestionSecurityStatus.ACTIVE,
+        QuestionSecurityStatus.SUSPECTED,
+        QuestionSecurityStatus.QUARANTINED,
+    }:
+        if report.question.security_status == QuestionSecurityStatus.ACTIVE:
+            quarantine_service.transition_question_security_status(
+                db,
+                question=report.question,
+                target_status=QuestionSecurityStatus.SUSPECTED,
+                actor=actor,
+                reason=f"Leak-lock replacement unlock ({replacement.public_id}): {reason.strip()}",
+            )
+        if report.question.security_status == QuestionSecurityStatus.SUSPECTED:
+            quarantine_service.transition_question_security_status(
+                db,
+                question=report.question,
+                target_status=QuestionSecurityStatus.QUARANTINED,
+                actor=actor,
+                reason=f"Leak-lock replacement unlock ({replacement.public_id}): {reason.strip()}",
+            )
+        if report.question.security_status == QuestionSecurityStatus.QUARANTINED:
+            quarantine_service.transition_question_security_status(
+                db,
+                question=report.question,
+                target_status=QuestionSecurityStatus.PERMANENTLY_BLOCKED,
+                actor=actor,
+                reason=f"Leak-lock replacement unlock ({replacement.public_id}): {reason.strip()}",
+            )
+
     now = utc_now()
 
     # Resolve target locked papers for this report
@@ -813,6 +864,17 @@ def unlock_false_alarm(
     if other_active is None:
         report.question.status = QuestionStatus.APPROVED
         report.question.updated_at = now
+        if report.question.security_status == QuestionSecurityStatus.SUSPECTED:
+            from app.services import quarantine_service
+
+            quarantine_service.transition_question_security_status(
+                db,
+                question=report.question,
+                target_status=QuestionSecurityStatus.ACTIVE,
+                actor=actor,
+                reason=f"False-alarm leak unlock: {reason.strip()}",
+                clear_false_alarm_metadata=True,
+            )
 
     target_papers = (
         [report.paper]
