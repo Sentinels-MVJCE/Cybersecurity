@@ -131,6 +131,11 @@ def test_setter_cannot_access_any_admin_endpoint(client, test_env) -> None:
         ("GET", "/api/admin/key-release/sessions"),
         ("POST", "/api/admin/key-release/sessions", {"distribution_uid": "12345678-1234-1234-1234-123456789012"}),
         ("GET", "/api/admin/audit-logs"),
+        ("GET", "/api/admin/generation-configs"),
+        ("POST", "/api/admin/generation-configs", {"name": "Blocked", "num_papers": 1, "questions_per_paper": 2, "topic_quotas": {"1": 1, "2": 1}, "max_per_setter": 2}),
+        ("POST", "/api/admin/batches/generate", {"config_public_id": "12345678-1234-1234-1234-123456789012"}),
+        ("GET", "/api/admin/jobs"),
+        ("GET", "/api/admin/batches"),
     ]
     for call in admin_calls:
         method, path = call[0], call[1]

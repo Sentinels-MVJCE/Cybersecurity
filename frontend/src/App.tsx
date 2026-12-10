@@ -5,6 +5,7 @@ import { AuthProvider, useAuth } from "./context/AuthContext";
 import { AdminDashboardPage } from "./pages/AdminDashboardPage";
 import { AdminManagePage } from "./pages/AdminManagePage";
 import { AuditLogsPage } from "./pages/AuditLogsPage";
+import { BatchPaperDetailsPage } from "./pages/BatchPaperDetailsPage";
 import { CentresReleasePage } from "./pages/CentresReleasePage";
 import { LoginPage } from "./pages/LoginPage";
 import { PaperDetailsPage } from "./pages/PaperDetailsPage";
@@ -47,6 +48,10 @@ export function AppRoutes() {
           <Route path="/admin/manage" element={<AdminManagePage />} />
           <Route path="/admin/papers" element={<PaperGeneratorPage />} />
           <Route path="/admin/papers/:paperId" element={<PaperDetailsPage />} />
+          <Route
+            path="/admin/batch-papers/:paperPublicId"
+            element={<BatchPaperDetailsPage />}
+          />
           <Route path="/admin/release" element={<CentresReleasePage />} />
           <Route path="/admin/audit" element={<AuditLogsPage />} />
         </Route>

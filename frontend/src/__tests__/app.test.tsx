@@ -466,4 +466,244 @@ describe("SentinelExam Frontend", () => {
 
     await screen.findByText(/question #21 rejected\./i);
   });
+
+  it("renders Phase 2 batch fairness report, model-fairness notice, and dual verification", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/me") {
+        return jsonResponse({
+          username: "admin",
+          role: "ADMIN",
+          is_active: true,
+          created_at: "2026-12-10T10:00:00Z",
+        });
+      }
+      if (url === "/api/admin/topics") {
+        return jsonResponse([
+          {
+            id: 1,
+            name: "Network Security",
+            is_active: true,
+            question_count: 300,
+            created_by_username: "admin",
+            created_at: "2026-12-10T10:00:00Z",
+          },
+        ]);
+      }
+      if (url === "/api/admin/generation-configs") {
+        return jsonResponse([
+          {
+            public_id: "cfg-uuid-1",
+            name: "Phase 2 Target (500 x 90)",
+            version: 1,
+            is_active: true,
+            num_papers: 500,
+            questions_per_paper: 90,
+            topic_quotas: { "1": 9 },
+            max_per_setter: 6,
+            difficulty_map: { EASY: -1.0, MEDIUM: 0.0, HARD: 1.0 },
+            fairness_target_spread: 0.5,
+            max_question_usage: null,
+            usage_cap_buffer: 2,
+            max_pairwise_overlap: null,
+            overlap_is_hard: false,
+            creator_username: "admin",
+            created_at: "2026-12-10T10:00:00Z",
+          },
+        ]);
+      }
+      if (url === "/api/admin/jobs") {
+        return jsonResponse([]);
+      }
+      if (url === "/api/admin/papers") {
+        return jsonResponse([]);
+      }
+      if (url === "/api/admin/batches") {
+        return jsonResponse([
+          {
+            public_id: "batch-uuid-1",
+            config_public_id: "cfg-uuid-1",
+            config_version: 1,
+            snapshot_hash: "s".repeat(64),
+            seed: 42,
+            algorithm_version: "greedy-swap-1.0.0",
+            idempotency_key: "k".repeat(64),
+            num_papers: 500,
+            questions_per_paper: 90,
+            overall_fairness_target_met: true,
+            fairness_explanation: null,
+            fairness_by_ability: [
+              {
+                ability: -1,
+                min_score: 26.64,
+                max_score: 26.87,
+                mean_score: 26.65,
+                spread: 0.23,
+                target_spread: 0.5,
+                target_met: true,
+              },
+              {
+                ability: 0,
+                min_score: 45.0,
+                max_score: 45.23,
+                mean_score: 45.0,
+                spread: 0.23,
+                target_spread: 0.5,
+                target_met: true,
+              },
+              {
+                ability: 1,
+                min_score: 63.27,
+                max_score: 63.5,
+                mean_score: 63.36,
+                spread: 0.23,
+                target_spread: 0.5,
+                target_met: true,
+              },
+            ],
+            overlap_stats: {
+              usage_min: 14,
+              usage_max: 16,
+              effective_usage_cap_by_topic: { "1": 17 },
+              max_pairwise_overlap: 12,
+              pairwise_limit: null,
+              overlap_is_hard: false,
+              usage_cap_met: true,
+              pairwise_limit_met: true,
+              notes: null,
+            },
+            topic_distribution: { "Network Security": 4500 },
+            setter_distribution: { setter1: 1125 },
+            difficulty_distribution: { EASY: 15000, MEDIUM: 15000, HARD: 15000 },
+            duration_ms: 3800,
+            creator_username: "admin",
+            created_at: "2026-12-10T10:00:00Z",
+            reused_existing: false,
+          },
+        ]);
+      }
+      if (url === "/api/admin/batches/batch-uuid-1") {
+        return jsonResponse({
+          summary: {
+            public_id: "batch-uuid-1",
+            config_public_id: "cfg-uuid-1",
+            config_version: 1,
+            snapshot_hash: "s".repeat(64),
+            seed: 42,
+            algorithm_version: "greedy-swap-1.0.0",
+            idempotency_key: "k".repeat(64),
+            num_papers: 500,
+            questions_per_paper: 90,
+            overall_fairness_target_met: true,
+            fairness_explanation: null,
+            fairness_by_ability: [
+              {
+                ability: -1,
+                min_score: 26.64,
+                max_score: 26.87,
+                mean_score: 26.65,
+                spread: 0.23,
+                target_spread: 0.5,
+                target_met: true,
+              },
+              {
+                ability: 0,
+                min_score: 45.0,
+                max_score: 45.23,
+                mean_score: 45.0,
+                spread: 0.23,
+                target_spread: 0.5,
+                target_met: true,
+              },
+              {
+                ability: 1,
+                min_score: 63.27,
+                max_score: 63.5,
+                mean_score: 63.36,
+                spread: 0.23,
+                target_spread: 0.5,
+                target_met: true,
+              },
+            ],
+            overlap_stats: {
+              usage_min: 14,
+              usage_max: 16,
+              effective_usage_cap_by_topic: { "1": 17 },
+              max_pairwise_overlap: 12,
+              pairwise_limit: null,
+              overlap_is_hard: false,
+              usage_cap_met: true,
+              pairwise_limit_met: true,
+              notes: null,
+            },
+            topic_distribution: { "Network Security": 4500 },
+            setter_distribution: { setter1: 1125 },
+            difficulty_distribution: { EASY: 15000, MEDIUM: 15000, HARD: 15000 },
+            duration_ms: 3800,
+            creator_username: "admin",
+            created_at: "2026-12-10T10:00:00Z",
+            reused_existing: false,
+          },
+          papers: [
+            {
+              public_id: "paper-pub-1",
+              paper_index: 1,
+              manifest_content_hash: "m".repeat(64),
+              paper_content_hash: "p".repeat(64),
+              is_encrypted: true,
+              expected_scores: { "-1": 26.65, "0": 45.0, "+1": 63.36 },
+              created_at: "2026-12-10T10:00:00Z",
+            },
+          ],
+        });
+      }
+      if (url === "/api/admin/batch-papers/paper-pub-1" && !init?.method) {
+        return jsonResponse({
+          public_id: "paper-pub-1",
+          paper_index: 1,
+          batch_public_id: "batch-uuid-1",
+          creator_username: "admin",
+          created_at: "2026-12-10T10:00:00Z",
+          random_seed: 42,
+          manifest_content_json: '{"paper_index":1}',
+          manifest_content_hash: "m".repeat(64),
+          manifest_metadata_json: '{"creator":"admin"}',
+          paper_content_json: "[]",
+          paper_content_hash: "p".repeat(64),
+          is_encrypted: true,
+          expected_scores: { "-1": 26.65, "0": 45.0, "+1": 63.36 },
+          questions: [],
+        });
+      }
+      if (url === "/api/admin/batch-papers/paper-pub-1/verify" && init?.method === "POST") {
+        return jsonResponse({
+          paper_public_id: "paper-pub-1",
+          valid: true,
+          stored_fingerprint: "m".repeat(64),
+          computed_fingerprint_from_manifest: "m".repeat(64),
+          computed_fingerprint_from_rows: "m".repeat(64),
+          manifest_matches_rows: true,
+          manifest_content_hash: "m".repeat(64),
+          computed_manifest_content_hash: "m".repeat(64),
+          paper_content_hash: "p".repeat(64),
+          computed_paper_content_hash: "p".repeat(64),
+          reason: null,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderWithRouter("/admin/papers");
+    await screen.findByText(/model fairness notice/i);
+    await screen.findByText(/fairness target met: yes/i);
+    expect(screen.getByText(/greedy-swap-1\.0\.0/i)).toBeInTheDocument();
+
+    // Navigate to BatchPaperDetailsPage and verify dual fingerprints
+    await user.click(screen.getByRole("link", { name: /inspect & verify/i }));
+    await screen.findByRole("heading", { name: /batch paper #1/i });
+    await user.click(screen.getByRole("button", { name: /verify dual fingerprints/i }));
+    await screen.findByText(/VERIFIED/);
+  });
 });

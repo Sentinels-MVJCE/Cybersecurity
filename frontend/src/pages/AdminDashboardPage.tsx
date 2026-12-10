@@ -6,12 +6,14 @@ import {
   fetchAuditLogs,
   fetchKeyCustodianRoster,
   fetchKeyReleaseSessions,
+  fetchPaperBatches,
   fetchPapers,
 } from "../api/client";
 import type {
   AuditLogEntry,
   KeyCustodianRoster,
   KeyReleaseSession,
+  PaperBatchSummary,
   PaperSummary,
   Question,
 } from "../api/types";
@@ -29,6 +31,7 @@ export function AdminDashboardPage() {
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
   const [pendingQuestions, setPendingQuestions] = useState<Question[]>([]);
   const [papers, setPapers] = useState<PaperSummary[]>([]);
+  const [batches, setBatches] = useState<PaperBatchSummary[]>([]);
   const [roster, setRoster] = useState<KeyCustodianRoster | null>(null);
   const [sessions, setSessions] = useState<KeyReleaseSession[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditLogEntry[]>([]);
@@ -42,13 +45,14 @@ export function AdminDashboardPage() {
       setLoading(true);
       setError(null);
       try {
-        const [allQ, pendingQ, approvedQ, rejectedQ, paperList, keyRoster, keySessions, logs] =
+        const [allQ, pendingQ, approvedQ, rejectedQ, paperList, batchList, keyRoster, keySessions, logs] =
           await Promise.all([
             fetchAdminQuestions({ page: 1, pageSize: 1 }),
             fetchAdminQuestions({ status: "PENDING", page: 1, pageSize: 5 }),
             fetchAdminQuestions({ status: "APPROVED", page: 1, pageSize: 1 }),
             fetchAdminQuestions({ status: "REJECTED", page: 1, pageSize: 1 }),
             fetchPapers(),
+            fetchPaperBatches(),
             fetchKeyCustodianRoster(),
             fetchKeyReleaseSessions(),
             fetchAuditLogs(1, 5),
@@ -63,6 +67,7 @@ export function AdminDashboardPage() {
         });
         setPendingQuestions(pendingQ.items);
         setPapers(paperList.slice(0, 5));
+        setBatches(batchList.slice(0, 3));
         setRoster(keyRoster);
         setSessions(keySessions.slice(0, 5));
         setAuditEvents(logs.items);
@@ -129,6 +134,10 @@ export function AdminDashboardPage() {
         <div className="card">
           <div className="card-label">Generated Papers</div>
           <div className="card-value">{loading ? "—" : metrics?.paperCount ?? 0}</div>
+        </div>
+        <div className="card">
+          <div className="card-label">Paper Batches</div>
+          <div className="card-value">{loading ? "—" : batches.length}</div>
         </div>
       </div>
 

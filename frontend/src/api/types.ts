@@ -214,3 +214,152 @@ export interface PaginatedAuditLogs {
   total_pages: number;
   chain_valid: boolean;
 }
+
+export type JobStatus = "QUEUED" | "RUNNING" | "SUCCESS" | "FAILED" | "CANCELLED";
+
+export interface GenerationConfig {
+  public_id: string;
+  name: string;
+  version: number;
+  is_active: boolean;
+  num_papers: number;
+  questions_per_paper: number;
+  topic_quotas: Record<string, number>;
+  max_per_setter: number;
+  difficulty_map: Record<"EASY" | "MEDIUM" | "HARD", number>;
+  fairness_target_spread: number;
+  max_question_usage: number | null;
+  usage_cap_buffer: number;
+  max_pairwise_overlap: number | null;
+  overlap_is_hard: boolean;
+  creator_username: string;
+  created_at: string;
+}
+
+export interface GenerationConfigCreatePayload {
+  name: string;
+  num_papers: number;
+  questions_per_paper: number;
+  topic_quotas: Record<number, number>;
+  max_per_setter: number;
+  difficulty_map: Record<"EASY" | "MEDIUM" | "HARD", number>;
+  fairness_target_spread: number;
+  max_question_usage?: number | null;
+  usage_cap_buffer: number;
+  max_pairwise_overlap?: number | null;
+  overlap_is_hard: boolean;
+}
+
+export interface JobStatusInfo {
+  public_id: string;
+  type: string;
+  status: JobStatus;
+  progress_done: number;
+  progress_total: number;
+  stage_message: string | null;
+  error_detail: string | null;
+  cancel_requested: boolean;
+  creator_username: string;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  batch_public_id: string | null;
+}
+
+export interface AbilityFairnessStats {
+  ability: number;
+  min_score: number;
+  max_score: number;
+  mean_score: number;
+  spread: number;
+  target_spread: number;
+  target_met: boolean;
+}
+
+export interface OverlapStats {
+  usage_min: number;
+  usage_max: number;
+  effective_usage_cap_by_topic: Record<string, number>;
+  max_pairwise_overlap: number;
+  pairwise_limit: number | null;
+  overlap_is_hard: boolean;
+  usage_cap_met: boolean;
+  pairwise_limit_met: boolean;
+  notes: string | null;
+}
+
+export interface PaperBatchSummary {
+  public_id: string;
+  config_public_id: string;
+  config_version: number;
+  snapshot_hash: string;
+  seed: number;
+  algorithm_version: string;
+  idempotency_key: string;
+  num_papers: number;
+  questions_per_paper: number;
+  overall_fairness_target_met: boolean;
+  fairness_explanation: string | null;
+  fairness_by_ability: AbilityFairnessStats[];
+  overlap_stats: OverlapStats;
+  topic_distribution: Record<string, number>;
+  setter_distribution: Record<string, number>;
+  difficulty_distribution: Record<string, number>;
+  duration_ms: number;
+  creator_username: string;
+  created_at: string;
+  reused_existing: boolean;
+}
+
+export interface BatchPaperSummary {
+  public_id: string;
+  paper_index: number | null;
+  manifest_content_hash: string;
+  paper_content_hash: string | null;
+  is_encrypted: boolean;
+  expected_scores: Record<string, number>;
+  created_at: string;
+}
+
+export interface PaperBatchDetail {
+  summary: PaperBatchSummary;
+  papers: BatchPaperSummary[];
+}
+
+export interface BatchPaperDetail {
+  public_id: string;
+  paper_index: number | null;
+  batch_public_id: string | null;
+  creator_username: string;
+  created_at: string;
+  random_seed: number;
+  manifest_content_json: string;
+  manifest_content_hash: string;
+  manifest_metadata_json: string | null;
+  paper_content_json: string | null;
+  paper_content_hash: string | null;
+  is_encrypted: boolean;
+  expected_scores: Record<string, number>;
+  questions: PaperQuestionItem[];
+}
+
+export interface ExtendedPaperVerifyResult {
+  paper_public_id: string;
+  valid: boolean;
+  stored_fingerprint: string;
+  computed_fingerprint_from_manifest: string;
+  computed_fingerprint_from_rows: string;
+  manifest_matches_rows: boolean;
+  manifest_content_hash: string | null;
+  computed_manifest_content_hash: string | null;
+  paper_content_hash: string | null;
+  computed_paper_content_hash: string | null;
+  reason: string | null;
+}
+
+export interface BatchEnqueueResponse {
+  status: "QUEUED" | "EXISTING_BATCH";
+  reused_existing: boolean;
+  job: JobStatusInfo | null;
+  batch: PaperBatchSummary | null;
+}

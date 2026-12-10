@@ -1,10 +1,18 @@
 import type {
+  BatchEnqueueResponse,
+  BatchPaperDetail,
   ExamCentre,
+  ExtendedPaperVerifyResult,
+  GenerationConfig,
+  GenerationConfigCreatePayload,
+  JobStatusInfo,
   KeyCustodianRoster,
   KeyReleaseSession,
   PaginatedAuditLogs,
   PaginatedQuestions,
   PaginatedSetterQuestions,
+  PaperBatchDetail,
+  PaperBatchSummary,
   PaperDetail,
   PaperDistribution,
   PaperSummary,
@@ -322,4 +330,76 @@ export function fetchAuditLogs(page = 1, pageSize = 25): Promise<PaginatedAuditL
     page_size: String(pageSize),
   });
   return request<PaginatedAuditLogs>(`/api/admin/audit-logs?${params.toString()}`);
+}
+
+export function fetchGenerationConfigs(): Promise<GenerationConfig[]> {
+  return request<GenerationConfig[]>("/api/admin/generation-configs");
+}
+
+export function createGenerationConfig(
+  payload: GenerationConfigCreatePayload
+): Promise<GenerationConfig> {
+  return request<GenerationConfig>("/api/admin/generation-configs", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function startBatchGeneration(
+  config_public_id: string,
+  seed?: number
+): Promise<BatchEnqueueResponse> {
+  return request<BatchEnqueueResponse>("/api/admin/batches/generate", {
+    method: "POST",
+    body: JSON.stringify({
+      config_public_id,
+      ...(seed !== undefined ? { seed } : {}),
+    }),
+  });
+}
+
+export function fetchGenerationJobs(): Promise<JobStatusInfo[]> {
+  return request<JobStatusInfo[]>("/api/admin/jobs");
+}
+
+export function fetchJobStatus(jobPublicId: string): Promise<JobStatusInfo> {
+  return request<JobStatusInfo>(
+    `/api/admin/jobs/${encodeURIComponent(jobPublicId)}`
+  );
+}
+
+export function cancelGenerationJob(jobPublicId: string): Promise<JobStatusInfo> {
+  return request<JobStatusInfo>(
+    `/api/admin/jobs/${encodeURIComponent(jobPublicId)}/cancel`,
+    { method: "POST" }
+  );
+}
+
+export function fetchPaperBatches(): Promise<PaperBatchSummary[]> {
+  return request<PaperBatchSummary[]>("/api/admin/batches");
+}
+
+export function fetchPaperBatchDetail(
+  batchPublicId: string
+): Promise<PaperBatchDetail> {
+  return request<PaperBatchDetail>(
+    `/api/admin/batches/${encodeURIComponent(batchPublicId)}`
+  );
+}
+
+export function fetchBatchPaperDetail(
+  paperPublicId: string
+): Promise<BatchPaperDetail> {
+  return request<BatchPaperDetail>(
+    `/api/admin/batch-papers/${encodeURIComponent(paperPublicId)}`
+  );
+}
+
+export function verifyBatchPaper(
+  paperPublicId: string
+): Promise<ExtendedPaperVerifyResult> {
+  return request<ExtendedPaperVerifyResult>(
+    `/api/admin/batch-papers/${encodeURIComponent(paperPublicId)}/verify`,
+    { method: "POST" }
+  );
 }
