@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
@@ -34,6 +33,14 @@ def test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         "COOKIE_SAMESITE": "lax",
         "SEED_ADMIN_USERNAME": "admin",
         "SEED_ADMIN_PASSWORD": "test-admin-password",
+        "SEED_ADMIN2_USERNAME": "admin2",
+        "SEED_ADMIN2_PASSWORD": "test-admin2-password",
+        "SEED_ADMIN3_USERNAME": "admin3",
+        "SEED_ADMIN3_PASSWORD": "test-admin3-password",
+        "SEED_ADMIN4_USERNAME": "admin4",
+        "SEED_ADMIN4_PASSWORD": "test-admin4-password",
+        "SEED_ADMIN5_USERNAME": "admin5",
+        "SEED_ADMIN5_PASSWORD": "test-admin5-password",
         "SEED_SETTER1_USERNAME": "setter1",
         "SEED_SETTER1_PASSWORD": "test-setter1-password",
         "SEED_SETTER2_USERNAME": "setter2",
@@ -66,7 +73,7 @@ def db_session(test_env: dict[str, str]):
 
 
 @pytest.fixture()
-def seeded_db(db_session, test_env: dict[str, str]):
+def seed_result(db_session, test_env: dict[str, str]) -> dict[str, object]:
     seed_settings = SeedSettings(
         admin_username=test_env["SEED_ADMIN_USERNAME"],
         admin_password=test_env["SEED_ADMIN_PASSWORD"],
@@ -74,9 +81,22 @@ def seeded_db(db_session, test_env: dict[str, str]):
         setter1_password=test_env["SEED_SETTER1_PASSWORD"],
         setter2_username=test_env["SEED_SETTER2_USERNAME"],
         setter2_password=test_env["SEED_SETTER2_PASSWORD"],
+        extra_admins=tuple(
+            (test_env[f"SEED_ADMIN{i}_USERNAME"], test_env[f"SEED_ADMIN{i}_PASSWORD"])
+            for i in range(2, 6)
+        ),
     )
-    seed_database(db_session, seed_settings)
+    return seed_database(db_session, seed_settings)
+
+
+@pytest.fixture()
+def seeded_db(db_session, seed_result):
     return db_session
+
+
+@pytest.fixture()
+def issued_shares(seed_result: dict[str, object]) -> dict[str, str]:
+    return dict(seed_result["issued_shares"])  # type: ignore[arg-type]
 
 
 @pytest.fixture()

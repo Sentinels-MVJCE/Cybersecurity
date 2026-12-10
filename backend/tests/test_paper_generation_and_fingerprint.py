@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select, text
 
-from app.models import Difficulty, Paper, PaperQuestion, Question, QuestionStatus
+from app.models import Difficulty, Paper, PaperQuestion, Question, QuestionStatus, User
 from app.models.entities import utc_now
 from app.services import fingerprint_service, paper_generation_service
 from app.services.question_service import compute_question_normalized_hash
@@ -55,11 +55,13 @@ def test_seed_is_idempotent_and_balanced(seeded_db, test_env) -> None:
 
 
 def test_paper_generation_reproducibility_and_approved_only(client, seeded_db, test_env) -> None:
+    setter1 = seeded_db.scalar(select(User).where(User.username == "setter1"))
+    assert setter1 is not None
     # Add PENDING and REJECTED questions to confirm they are never selected
     for idx, st in enumerate((QuestionStatus.PENDING, QuestionStatus.REJECTED), start=1):
         txt = f"Non-approved question number {idx} should never be selected?"
         q = Question(
-            setter_id=2,
+            setter_id=setter1.id,
             topic_id=1,
             difficulty=Difficulty.EASY,
             text=txt,

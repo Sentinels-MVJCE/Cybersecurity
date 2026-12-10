@@ -15,7 +15,10 @@ const SETTER_NAV: NavItem[] = [
 const ADMIN_NAV: NavItem[] = [
   { to: "/admin", label: "Admin Dashboard", end: true },
   { to: "/admin/questions", label: "Question Bank" },
+  { to: "/admin/manage", label: "Setters & Topics" },
   { to: "/admin/papers", label: "Paper Generator" },
+  { to: "/admin/release", label: "Centres & Key Release" },
+  { to: "/admin/audit", label: "Audit Logs" },
 ];
 
 export function AppShell() {
@@ -39,7 +42,9 @@ export function AppShell() {
         <div>
           <div className="brand">
             <h1 className="brand-title">SentinelExam</h1>
-            <div className="brand-subtitle">Phase 1 Security Core</div>
+            <div className="brand-subtitle">
+              {user.role === "ADMIN" ? "Admin / Trustee Core" : "Question Authoring"}
+            </div>
           </div>
           <nav className="nav-list">
             {navItems.map((item) => (
@@ -60,7 +65,9 @@ export function AppShell() {
         <div className="sidebar-footer">
           <div className="user-pill">
             <div className="user-pill-name">{user.username}</div>
-            <div className="user-pill-role">ROLE: {user.role}</div>
+            <div className="user-pill-role">
+              ROLE: {user.role === "ADMIN" ? "ADMIN / TRUSTEE" : "SETTER"}
+            </div>
           </div>
           <button type="button" className="btn" onClick={() => void handleLogout()}>
             Sign Out

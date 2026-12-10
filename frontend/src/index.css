@@ -208,6 +208,11 @@ a:hover {
   margin-bottom: 20px;
 }
 
+.security-zone {
+  border-color: rgba(245, 158, 11, 0.45);
+  box-shadow: inset 3px 0 0 var(--amber);
+}
+
 .panel-header {
   display: flex;
   justify-content: space-between;

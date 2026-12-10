@@ -1,4 +1,4 @@
-"""Tests for question lifecycle, validation, RBAC isolation, and duplicate detection."""
+"""Tests for question lifecycle, hidden setter IDs, topic creation, setter management, and duplicate detection."""
 
 from __future__ import annotations
 
@@ -23,35 +23,156 @@ def _sample_payload(topic_id: int = 1, suffix: str = "unique-1") -> dict:
     }
 
 
-def test_setter_submit_isolation_edit_and_admin_review_lifecycle(client, test_env) -> None:
-    # Setter 1 submits a question (even attempting to inject status=APPROVED)
+def test_setter_api_hides_internal_ids_and_prevents_ownership_spoofing(client, test_env) -> None:
     login_client(client, test_env["SEED_SETTER1_USERNAME"], test_env["SEED_SETTER1_PASSWORD"])
-    payload = _sample_payload(topic_id=1, suffix="alpha")
+    payload = _sample_payload(topic_id=1, suffix="hidden-ids")
+    # Attempt to spoof setter_id, status, and reviewer fields
+    payload["setter_id"] = 3
     payload["status"] = "APPROVED"
     payload["reviewed_by"] = 1
+
     create_resp = client.post("/api/questions", json=payload)
     assert create_resp.status_code == 201, create_resp.text
     created = create_resp.json()
-    qid = created["id"]
-    assert created["status"] == "PENDING"
-    assert created["reviewed_by"] is None
-    assert created["reviewed_at"] is None
-    assert created["setter_username"] == "setter1"
 
-    # Setter 1 sees it in /mine
+    # Must NOT expose internal DB Question ID or Setter ID
+    assert "id" not in created
+    assert "setter_id" not in created
+    assert "reviewed_by" not in created
+    assert "reviewer_username" not in created
+    assert created["status"] == "PENDING"
+    assert created["public_id"]
+
+    # /mine also must omit internal IDs and belong only to setter1 (10 seeded + 1 new)
     mine_resp = client.get("/api/questions/mine")
     assert mine_resp.status_code == 200
-    assert any(item["id"] == qid for item in mine_resp.json()["items"])
+    items = mine_resp.json()["items"]
+    assert len(items) == 11
+    assert all("id" not in item and "setter_id" not in item for item in items)
+    assert any(item["public_id"] == created["public_id"] for item in items)
 
-    # Setter 2 cannot see or edit Setter 1's question
+    # Setter 2 cannot view or edit setter 1's question by public_id (setter2 has 10 seeded)
     login_client(client, test_env["SEED_SETTER2_USERNAME"], test_env["SEED_SETTER2_PASSWORD"])
-    mine2_resp = client.get("/api/questions/mine")
-    assert all(item["id"] != qid for item in mine2_resp.json()["items"])
-    assert client.get(f"/api/questions/{qid}").status_code == 403
-    assert client.put(f"/api/questions/{qid}", json=_sample_payload(topic_id=1, suffix="beta")).status_code == 403
+    assert client.get("/api/questions/mine").json()["total"] == 10
+    assert client.get(f"/api/questions/{created['public_id']}").status_code == 403
+    assert (
+        client.put(
+            f"/api/questions/{created['public_id']}",
+            json=_sample_payload(topic_id=1, suffix="hijack"),
+        ).status_code
+        == 403
+    )
+
+
+def test_setter_can_create_topics_and_duplicates_rejected(client, test_env) -> None:
+    login_client(client, test_env["SEED_SETTER1_USERNAME"], test_env["SEED_SETTER1_PASSWORD"])
+
+    # Empty / too short rejected
+    assert client.post("/api/topics", json={"name": "   "}).status_code == 422
+    assert client.post("/api/topics", json={"name": "A"}).status_code == 422
+
+    # Case-insensitive duplicate of existing predefined topic rejected
+    assert client.post("/api/topics", json={"name": "  network   SECURITY "}).status_code == 409
+
+    # Create a brand new topic
+    created_topic = client.post("/api/topics", json={"name": "  Cloud   Container Security "})
+    assert created_topic.status_code == 201, created_topic.text
+    topic_data = created_topic.json()
+    assert topic_data["name"] == "Cloud Container Security"
+    assert topic_data["is_active"] is True
+
+    # Immediately available to another setter and usable for question submission
+    login_client(client, test_env["SEED_SETTER2_USERNAME"], test_env["SEED_SETTER2_PASSWORD"])
+    topics = client.get("/api/topics").json()
+    assert any(t["id"] == topic_data["id"] and t["name"] == "Cloud Container Security" for t in topics)
+
+    q_resp = client.post(
+        "/api/questions",
+        json=_sample_payload(topic_id=topic_data["id"], suffix="cloud-1"),
+    )
+    assert q_resp.status_code == 201
+    assert q_resp.json()["topic_name"] == "Cloud Container Security"
+
+    # Admin renames and deactivates the topic; existing question retains its association
+    login_client(client, test_env["SEED_ADMIN_USERNAME"], test_env["SEED_ADMIN_PASSWORD"])
+    patch_resp = client.patch(
+        f"/api/admin/topics/{topic_data['id']}",
+        json={"name": "Cloud & Kubernetes Security", "is_active": False},
+    )
+    assert patch_resp.status_code == 200
+    assert patch_resp.json()["name"] == "Cloud & Kubernetes Security"
+    assert patch_resp.json()["is_active"] is False
+    assert patch_resp.json()["question_count"] == 1
+
+    # Setter2 still sees the updated topic name on their existing question
+    login_client(client, test_env["SEED_SETTER2_USERNAME"], test_env["SEED_SETTER2_PASSWORD"])
+    mine2 = client.get("/api/questions/mine").json()["items"]
+    assert any(item["topic_name"] == "Cloud & Kubernetes Security" for item in mine2)
+    # Inactive topic is hidden from active topic dropdown
+    active_topics = client.get("/api/topics").json()
+    assert all(t["id"] != topic_data["id"] for t in active_topics)
+
+
+def test_admin_can_create_activate_and_deactivate_setters(client, test_env) -> None:
+    login_client(client, test_env["SEED_ADMIN_USERNAME"], test_env["SEED_ADMIN_PASSWORD"])
+
+    create_resp = client.post(
+        "/api/admin/setters",
+        json={"username": "setter3", "password": "Setter3StrongPassword!"},
+    )
+    assert create_resp.status_code == 201
+    assert create_resp.json()["username"] == "setter3"
+    assert create_resp.json()["is_active"] is True
+    assert "id" not in create_resp.json()
+
+    # Duplicate username -> 409
+    assert (
+        client.post(
+            "/api/admin/setters",
+            json={"username": "setter3", "password": "Setter3StrongPassword!"},
+        ).status_code
+        == 409
+    )
+
+    # New setter can log in
+    login_client(client, "setter3", "Setter3StrongPassword!")
+    assert client.get("/api/me").status_code == 200
+
+    # Admin deactivates setter3
+    login_client(client, test_env["SEED_ADMIN_USERNAME"], test_env["SEED_ADMIN_PASSWORD"])
+    deact = client.patch("/api/admin/setters/setter3/status", json={"is_active": False})
+    assert deact.status_code == 200
+    assert deact.json()["is_active"] is False
+
+    # Deactivated setter cannot log in
+    bad_login = client.post(
+        "/api/auth/login",
+        json={"username": "setter3", "password": "Setter3StrongPassword!"},
+    )
+    assert bad_login.status_code == 401
+
+    # Reactivating allows login again
+    login_client(client, test_env["SEED_ADMIN_USERNAME"], test_env["SEED_ADMIN_PASSWORD"])
+    react = client.patch("/api/admin/setters/setter3/status", json={"is_active": True})
+    assert react.status_code == 200
+    login_client(client, "setter3", "Setter3StrongPassword!")
+
+
+def test_setter_submit_edit_and_admin_review_lifecycle(client, test_env) -> None:
+    login_client(client, test_env["SEED_SETTER1_USERNAME"], test_env["SEED_SETTER1_PASSWORD"])
+    create_resp = client.post("/api/questions", json=_sample_payload(topic_id=1, suffix="alpha"))
+    assert create_resp.status_code == 201
+    public_id = create_resp.json()["public_id"]
+
+    # Admin locates the question in admin queue
+    login_client(client, test_env["SEED_ADMIN_USERNAME"], test_env["SEED_ADMIN_PASSWORD"])
+    admin_list = client.get("/api/admin/questions?status=PENDING&setter_username=setter1").json()
+    assert admin_list["total"] == 1
+    qid = admin_list["items"][0]["id"]
+    assert admin_list["items"][0]["setter_username"] == "setter1"
+    assert "setter_id" not in admin_list["items"][0]
 
     # Admin rejects without reason -> 422
-    login_client(client, test_env["SEED_ADMIN_USERNAME"], test_env["SEED_ADMIN_PASSWORD"])
     assert client.post(f"/api/admin/questions/{qid}/reject", json={"reason": "  "}).status_code == 422
 
     # Admin rejects with reason -> records reviewer & timestamp
@@ -66,33 +187,36 @@ def test_setter_submit_isolation_edit_and_admin_review_lifecycle(client, test_en
     assert rejected["reviewed_at"] is not None
     assert rejected["rejection_reason"] == "Clarify scope of service accounts"
 
-    # Setter 1 edits REJECTED question -> returns to PENDING
+    # Setter 1 edits REJECTED question via public_id -> returns to PENDING
     login_client(client, test_env["SEED_SETTER1_USERNAME"], test_env["SEED_SETTER1_PASSWORD"])
-    updated_payload = _sample_payload(topic_id=1, suffix="alpha-revised")
-    edit_resp = client.put(f"/api/questions/{qid}", json=updated_payload)
+    edit_resp = client.put(
+        f"/api/questions/{public_id}",
+        json=_sample_payload(topic_id=1, suffix="alpha-revised"),
+    )
     assert edit_resp.status_code == 200
     edited = edit_resp.json()
     assert edited["status"] == "PENDING"
-    assert edited["reviewed_by"] is None
-    assert edited["reviewed_at"] is None
     assert edited["rejection_reason"] is None
 
     # Admin approves PENDING question -> immutable
     login_client(client, test_env["SEED_ADMIN_USERNAME"], test_env["SEED_ADMIN_PASSWORD"])
     approve_resp = client.post(f"/api/admin/questions/{qid}/approve")
     assert approve_resp.status_code == 200
-    approved = approve_resp.json()
-    assert approved["status"] == "APPROVED"
-    assert approved["reviewer_username"] == "admin"
-    assert approved["reviewed_at"] is not None
+    assert approve_resp.json()["status"] == "APPROVED"
+    assert approve_resp.json()["reviewer_username"] == "admin"
 
-    # Cannot approve or reject an already APPROVED question
     assert client.post(f"/api/admin/questions/{qid}/approve").status_code == 409
     assert client.post(f"/api/admin/questions/{qid}/reject", json={"reason": "Too late"}).status_code == 409
 
     # Setter cannot edit an APPROVED question
     login_client(client, test_env["SEED_SETTER1_USERNAME"], test_env["SEED_SETTER1_PASSWORD"])
-    assert client.put(f"/api/questions/{qid}", json=_sample_payload(topic_id=1, suffix="gamma")).status_code == 409
+    assert (
+        client.put(
+            f"/api/questions/{public_id}",
+            json=_sample_payload(topic_id=1, suffix="gamma"),
+        ).status_code
+        == 409
+    )
 
 
 def test_admin_cannot_approve_self_authored_question(client, seeded_db, test_env) -> None:
@@ -133,28 +257,22 @@ def test_admin_cannot_approve_self_authored_question(client, seeded_db, test_env
 def test_question_validation_errors_422(client, test_env) -> None:
     login_client(client, test_env["SEED_SETTER1_USERNAME"], test_env["SEED_SETTER1_PASSWORD"])
 
-    # Short text
     bad_text = _sample_payload()
     bad_text["text"] = "Too short"
     r1 = client.post("/api/questions", json=bad_text)
     assert r1.status_code == 422
     assert any("text" in err["loc"] for err in r1.json()["detail"])
 
-    # Non-distinct options (case/spacing difference)
     dup_opts = _sample_payload()
     dup_opts["option_a"] = "TLS Handshake"
     dup_opts["option_b"] = "  tls   handshake "
-    r2 = client.post("/api/questions", json=dup_opts)
-    assert r2.status_code == 422
+    assert client.post("/api/questions", json=dup_opts).status_code == 422
 
-    # Invalid correct_option & difficulty
     bad_enum = _sample_payload()
     bad_enum["correct_option"] = "E"
     bad_enum["difficulty"] = "IMPOSSIBLE"
-    r3 = client.post("/api/questions", json=bad_enum)
-    assert r3.status_code == 422
+    assert client.post("/api/questions", json=bad_enum).status_code == 422
 
-    # Non-existent topic_id
     bad_topic = _sample_payload(topic_id=99999)
     r4 = client.post("/api/questions", json=bad_topic)
     assert r4.status_code == 422
@@ -177,7 +295,6 @@ def test_duplicate_detection_returns_409_across_casing_spacing_punctuation_and_o
     }
     assert client.post("/api/questions", json=first).status_code == 201
 
-    # Different setter, altered casing/spacing/punctuation AND swapped options
     login_client(client, test_env["SEED_SETTER2_USERNAME"], test_env["SEED_SETTER2_PASSWORD"])
     dup = {
         "topic_id": 2,
@@ -189,16 +306,20 @@ def test_duplicate_detection_returns_409_across_casing_spacing_punctuation_and_o
         "option_d": "COMPRESS HTTP HEADERS",
         "correct_option": "C",
     }
-    dup_resp = client.post("/api/questions", json=dup)
-    assert dup_resp.status_code == 409
+    assert client.post("/api/questions", json=dup).status_code == 409
 
 
 def test_admin_question_filters_and_pagination(client, test_env) -> None:
     login_client(client, test_env["SEED_ADMIN_USERNAME"], test_env["SEED_ADMIN_PASSWORD"])
-    resp = client.get("/api/admin/questions?topic_id=1&status=APPROVED&page=1&page_size=4")
+    resp = client.get(
+        "/api/admin/questions?topic_id=1&setter_username=setter1&status=APPROVED&page=1&page_size=3"
+    )
     assert resp.status_code == 200
     data = resp.json()
-    assert data["total"] == 10
-    assert data["total_pages"] == 3
-    assert len(data["items"]) == 4
-    assert all(q["topic_id"] == 1 and q["status"] == "APPROVED" for q in data["items"])
+    assert data["total"] == 5
+    assert data["total_pages"] == 2
+    assert len(data["items"]) == 3
+    assert all(
+        q["topic_id"] == 1 and q["setter_username"] == "setter1" and q["status"] == "APPROVED"
+        for q in data["items"]
+    )

@@ -1,4 +1,4 @@
-"""Authentication and user schemas."""
+"""Authentication and user schemas (hiding internal database user IDs)."""
 
 from __future__ import annotations
 
@@ -15,9 +15,11 @@ class LoginRequest(BaseModel):
 
 
 class UserPublic(BaseModel):
+    """Public session profile exposed to authenticated users (no internal DB ID)."""
+
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
     username: str
     role: UserRole
+    is_active: bool
     created_at: datetime

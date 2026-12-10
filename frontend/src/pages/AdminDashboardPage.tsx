@@ -1,7 +1,20 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ApiError, fetchAdminQuestions, fetchPapers } from "../api/client";
-import type { PaperSummary, Question } from "../api/types";
+import {
+  ApiError,
+  fetchAdminQuestions,
+  fetchAuditLogs,
+  fetchKeyCustodianRoster,
+  fetchKeyReleaseSessions,
+  fetchPapers,
+} from "../api/client";
+import type {
+  AuditLogEntry,
+  KeyCustodianRoster,
+  KeyReleaseSession,
+  PaperSummary,
+  Question,
+} from "../api/types";
 import { StatusBadge } from "../components/StatusBadge";
 
 interface DashboardMetrics {
@@ -16,6 +29,10 @@ export function AdminDashboardPage() {
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
   const [pendingQuestions, setPendingQuestions] = useState<Question[]>([]);
   const [papers, setPapers] = useState<PaperSummary[]>([]);
+  const [roster, setRoster] = useState<KeyCustodianRoster | null>(null);
+  const [sessions, setSessions] = useState<KeyReleaseSession[]>([]);
+  const [auditEvents, setAuditEvents] = useState<AuditLogEntry[]>([]);
+  const [chainValid, setChainValid] = useState<boolean>(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -25,13 +42,17 @@ export function AdminDashboardPage() {
       setLoading(true);
       setError(null);
       try {
-        const [allQ, pendingQ, approvedQ, rejectedQ, paperList] = await Promise.all([
-          fetchAdminQuestions({ page: 1, pageSize: 1 }),
-          fetchAdminQuestions({ status: "PENDING", page: 1, pageSize: 5 }),
-          fetchAdminQuestions({ status: "APPROVED", page: 1, pageSize: 1 }),
-          fetchAdminQuestions({ status: "REJECTED", page: 1, pageSize: 1 }),
-          fetchPapers(),
-        ]);
+        const [allQ, pendingQ, approvedQ, rejectedQ, paperList, keyRoster, keySessions, logs] =
+          await Promise.all([
+            fetchAdminQuestions({ page: 1, pageSize: 1 }),
+            fetchAdminQuestions({ status: "PENDING", page: 1, pageSize: 5 }),
+            fetchAdminQuestions({ status: "APPROVED", page: 1, pageSize: 1 }),
+            fetchAdminQuestions({ status: "REJECTED", page: 1, pageSize: 1 }),
+            fetchPapers(),
+            fetchKeyCustodianRoster(),
+            fetchKeyReleaseSessions(),
+            fetchAuditLogs(1, 5),
+          ]);
         if (!active) return;
         setMetrics({
           totalQuestions: allQ.total,
@@ -42,6 +63,10 @@ export function AdminDashboardPage() {
         });
         setPendingQuestions(pendingQ.items);
         setPapers(paperList.slice(0, 5));
+        setRoster(keyRoster);
+        setSessions(keySessions.slice(0, 5));
+        setAuditEvents(logs.items);
+        setChainValid(logs.chain_valid);
       } catch (err) {
         if (active) {
           setError(err instanceof ApiError ? err.message : "Failed to load dashboard");
@@ -60,14 +85,17 @@ export function AdminDashboardPage() {
     <div>
       <div className="page-header">
         <div>
-          <h2 className="page-title">Admin Dashboard</h2>
+          <h2 className="page-title">Admin / Trustee Dashboard</h2>
           <p className="page-subtitle">
-            Monitor question-bank readiness, pending reviews, and generated examination papers.
+            Unified examination bank administration, paper generation, and Shamir 3-of-5 key authorization.
           </p>
         </div>
         <div className="actions-row">
           <Link to="/admin/questions" className="btn">
             Review Question Bank
+          </Link>
+          <Link to="/admin/manage" className="btn">
+            Setters & Topics
           </Link>
           <Link to="/admin/papers" className="btn btn-primary">
             Generate Paper
@@ -104,6 +132,77 @@ export function AdminDashboardPage() {
         </div>
       </div>
 
+      {/* Visually separated Sensitive Key Authorization Status */}
+      <div className="panel security-zone">
+        <div className="panel-header">
+          <div>
+            <h3 className="panel-title">Sensitive Key Authorization & Release Status</h3>
+            <p className="page-subtitle">
+              Shamir Secret Sharing ({roster?.threshold ?? 3}-of-{roster?.total_shares ?? 5} threshold required;
+              no single Admin can reconstruct the master key independently)
+            </p>
+          </div>
+          <Link to="/admin/release" className="btn btn-primary btn-sm">
+            Open Key Release Console
+          </Link>
+        </div>
+
+        {loading ? (
+          <p>Loading cryptographic authorization state...</p>
+        ) : (
+          <>
+            <p>
+              <strong>Ceremony Status:</strong>{" "}
+              <span className={roster?.initialized ? "badge badge-approved" : "badge badge-rejected"}>
+                {roster?.initialized ? "3-OF-5 ACTIVE" : "NOT INITIALIZED"}
+              </span>{" "}
+              | <strong>Authorized Custodians:</strong>{" "}
+              {roster?.custodians.map((c) => c.username).join(", ") || "None"}
+            </p>
+            {sessions.length === 0 ? (
+              <p>No active or historical key release sessions yet.</p>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Centre</th>
+                      <th>Paper</th>
+                      <th>Shares Collected</th>
+                      <th>Threshold Status</th>
+                      <th>Session State</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sessions.map((s) => (
+                      <tr key={s.session_uid}>
+                        <td className="mono">{s.centre_code}</td>
+                        <td className="mono">Paper #{s.paper_id}</td>
+                        <td className="mono">
+                          {s.shares_collected} / {s.total_custodians}
+                        </td>
+                        <td>
+                          <span
+                            className={
+                              s.threshold_reached ? "badge badge-approved" : "badge badge-pending"
+                            }
+                          >
+                            {s.threshold_reached ? "3-OF-5 THRESHOLD REACHED" : "AWAITING SHARES"}
+                          </span>
+                        </td>
+                        <td>
+                          <span className="badge badge-neutral">{s.status}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
       <div className="panel">
         <div className="panel-header">
           <h3 className="panel-title">Pending Review Queue</h3>
@@ -118,7 +217,6 @@ export function AdminDashboardPage() {
             <table>
               <thead>
                 <tr>
-                  <th>ID</th>
                   <th>Setter</th>
                   <th>Topic</th>
                   <th>Question</th>
@@ -128,7 +226,6 @@ export function AdminDashboardPage() {
               <tbody>
                 {pendingQuestions.map((q) => (
                   <tr key={q.id}>
-                    <td className="mono">#{q.id}</td>
                     <td>{q.setter_username}</td>
                     <td>{q.topic_name}</td>
                     <td>{q.text}</td>
@@ -157,7 +254,7 @@ export function AdminDashboardPage() {
             <table>
               <thead>
                 <tr>
-                  <th>Paper ID</th>
+                  <th>Paper</th>
                   <th>Seed</th>
                   <th>SHA-256 Fingerprint</th>
                   <th>Created</th>
@@ -176,6 +273,48 @@ export function AdminDashboardPage() {
                         Inspect & Verify
                       </Link>
                     </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div className="panel">
+        <div className="panel-header">
+          <h3 className="panel-title">Recent Security Audit Events</h3>
+          <div className="actions-row">
+            <span className={chainValid ? "badge badge-approved" : "badge badge-rejected"}>
+              {chainValid ? "AUDIT CHAIN VERIFIED" : "AUDIT CHAIN BROKEN"}
+            </span>
+            <Link to="/admin/audit">View All Logs</Link>
+          </div>
+        </div>
+        {loading ? (
+          <p>Loading audit events...</p>
+        ) : auditEvents.length === 0 ? (
+          <p>No audit events recorded yet.</p>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Event</th>
+                  <th>Actor</th>
+                  <th>Target</th>
+                  <th>Timestamp (UTC)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {auditEvents.map((ev, idx) => (
+                  <tr key={`${ev.event_hash}-${idx}`}>
+                    <td className="mono">{ev.event_type}</td>
+                    <td>{ev.actor_username}</td>
+                    <td className="mono">
+                      {ev.target_type}: {ev.target_ref}
+                    </td>
+                    <td className="mono">{ev.created_at}</td>
                   </tr>
                 ))}
               </tbody>

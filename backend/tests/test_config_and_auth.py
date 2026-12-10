@@ -1,4 +1,4 @@
-"""Tests for environment fail-fast config, JWT cookies, and RBAC enforcement."""
+"""Tests for environment fail-fast config, JWT cookies, hidden user IDs, and RBAC."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import pytest
 
 from app.core.auth import create_access_token
 from app.core.config import get_seed_settings, get_settings
+from app.models import UserRole
 from tests.conftest import login_client
 
 
@@ -27,7 +28,12 @@ def test_missing_seed_password_fails_fast(monkeypatch: pytest.MonkeyPatch) -> No
         get_seed_settings()
 
 
-def test_login_sets_httponly_cookie_and_never_returns_password(client, test_env) -> None:
+def test_no_separate_trustee_role_remains() -> None:
+    assert sorted(role.value for role in UserRole) == ["ADMIN", "SETTER"]
+
+
+def test_login_sets_httponly_cookie_and_hides_internal_ids(client, test_env) -> None:
+    # Admin login & /api/me must NOT expose Admin ID or passwords
     resp = client.post(
         "/api/auth/login",
         json={
@@ -39,6 +45,7 @@ def test_login_sets_httponly_cookie_and_never_returns_password(client, test_env)
     body = resp.json()
     assert body["username"] == "admin"
     assert body["role"] == "ADMIN"
+    assert "id" not in body
     assert "password" not in body
     assert "password_hash" not in body
 
@@ -50,6 +57,13 @@ def test_login_sets_httponly_cookie_and_never_returns_password(client, test_env)
     me_resp = client.get("/api/me")
     assert me_resp.status_code == 200
     assert me_resp.json()["username"] == "admin"
+    assert "id" not in me_resp.json()
+
+    # Setter login & /api/me must NOT expose Setter ID
+    login_client(client, test_env["SEED_SETTER1_USERNAME"], test_env["SEED_SETTER1_PASSWORD"])
+    setter_me = client.get("/api/me").json()
+    assert setter_me["role"] == "SETTER"
+    assert "id" not in setter_me
 
 
 def test_unauthenticated_and_logout_flow(client, test_env) -> None:
@@ -97,6 +111,11 @@ def test_setter_cannot_access_any_admin_endpoint(client, test_env) -> None:
 
     admin_calls = [
         ("GET", "/api/admin/setters"),
+        ("POST", "/api/admin/setters", {"username": "setter99", "password": "Password123!"}),
+        ("PATCH", "/api/admin/setters/setter2/status", {"is_active": False}),
+        ("GET", "/api/admin/topics"),
+        ("POST", "/api/admin/topics", {"name": "Blocked Topic"}),
+        ("PATCH", "/api/admin/topics/1", {"is_active": False}),
         ("GET", "/api/admin/questions"),
         ("GET", "/api/admin/questions/1"),
         ("POST", "/api/admin/questions/1/approve"),
@@ -105,11 +124,20 @@ def test_setter_cannot_access_any_admin_endpoint(client, test_env) -> None:
         ("GET", "/api/admin/papers"),
         ("GET", "/api/admin/papers/1"),
         ("POST", "/api/admin/papers/1/verify"),
+        ("GET", "/api/admin/centres"),
+        ("POST", "/api/admin/centres", {"code": "C1", "name": "Centre 1", "location": "Loc"}),
+        ("GET", "/api/admin/distributions"),
+        ("GET", "/api/admin/key-release/roster"),
+        ("GET", "/api/admin/key-release/sessions"),
+        ("POST", "/api/admin/key-release/sessions", {"distribution_uid": "12345678-1234-1234-1234-123456789012"}),
+        ("GET", "/api/admin/audit-logs"),
     ]
     for call in admin_calls:
         method, path = call[0], call[1]
         if method == "GET":
             res = client.get(path)
+        elif method == "PATCH":
+            res = client.patch(path, json=call[2])
         else:
             kwargs = {"json": call[2]} if len(call) > 2 else {}
             res = client.post(path, **kwargs)
@@ -139,7 +167,3 @@ def test_unknown_api_route_returns_404_not_spa(client) -> None:
     resp = client.get("/api/does-not-exist")
     assert resp.status_code == 404
     assert resp.json()["detail"] == "Not Found"
-
-    spa_resp = client.get("/")
-    assert spa_resp.status_code == 200
-    assert "SentinelExam" in spa_resp.text

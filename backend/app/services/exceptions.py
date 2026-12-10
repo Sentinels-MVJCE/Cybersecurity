@@ -19,6 +19,10 @@ class DuplicateQuestionError(ServiceError):
     """Question matches an existing entry after normalization."""
 
 
+class DuplicateResourceError(ServiceError):
+    """Resource (topic, username, centre code, etc.) already exists."""
+
+
 class InvalidStateError(ServiceError):
     """Action is invalid for the entity's current lifecycle state."""
 

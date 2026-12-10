@@ -31,7 +31,7 @@ describe("SentinelExam Frontend", () => {
     vi.unstubAllGlobals();
   });
 
-  it("shows login error on invalid credentials and routes SETTER to setter-only nav", async () => {
+  it("shows login error, routes SETTER to setter-only nav, and hides internal IDs", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -44,9 +44,9 @@ describe("SentinelExam Frontend", () => {
           return jsonResponse({ detail: "Invalid username or password" }, 401);
         }
         return jsonResponse({
-          id: 2,
           username: "setter1",
           role: "SETTER",
+          is_active: true,
           created_at: "2026-12-10T10:00:00Z",
         });
       }
@@ -54,9 +54,7 @@ describe("SentinelExam Frontend", () => {
         return jsonResponse({
           items: [
             {
-              id: 11,
-              setter_id: 2,
-              setter_username: "setter1",
+              public_id: "9c8d7e6f-0000-4000-8000-000000000001",
               topic_id: 1,
               topic_name: "Network Security",
               difficulty: "EASY",
@@ -67,10 +65,6 @@ describe("SentinelExam Frontend", () => {
               option_d: "53",
               correct_option: "B",
               status: "REJECTED",
-              normalized_hash: "abc",
-              reviewed_by: 1,
-              reviewer_username: "admin",
-              reviewed_at: "2026-12-10T10:05:00Z",
               rejection_reason: "Be more specific",
               created_at: "2026-12-10T10:00:00Z",
               updated_at: "2026-12-10T10:05:00Z",
@@ -103,34 +97,63 @@ describe("SentinelExam Frontend", () => {
     expect(screen.queryByRole("link", { name: /paper generator/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /question bank/i })).not.toBeInTheDocument();
     expect(await screen.findByText(/be more specific/i)).toBeInTheDocument();
+    // Ensure internal IDs or public_id UUID are never rendered visibly to setter
+    expect(screen.queryByText(/9c8d7e6f/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/#11/)).not.toBeInTheDocument();
   });
 
-  it("displays backend field-level 422 errors on question submission", async () => {
+  it("allows SETTER to create a new topic inline, auto-select it, and displays 422 errors", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === "/api/me") {
         return jsonResponse({
-          id: 2,
           username: "setter1",
           role: "SETTER",
+          is_active: true,
           created_at: "2026-12-10T10:00:00Z",
         });
       }
-      if (url === "/api/topics") {
-        return jsonResponse([{ id: 1, name: "Network Security" }]);
+      if (url === "/api/topics" && !init?.method) {
+        return jsonResponse([{ id: 1, name: "Network Security", is_active: true }]);
+      }
+      if (url === "/api/topics" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        return jsonResponse({ id: 9, name: body.name, is_active: true }, 201);
       }
       if (url === "/api/questions" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        if (body.text === "short") {
+          return jsonResponse(
+            {
+              detail: [
+                {
+                  loc: ["body", "text"],
+                  msg: "Question text must be at least 10 non-whitespace characters",
+                },
+              ],
+            },
+            422
+          );
+        }
         return jsonResponse(
           {
-            detail: [
-              {
-                loc: ["body", "text"],
-                msg: "Question text must be at least 10 non-whitespace characters",
-              },
-            ],
+            public_id: "uuid-created",
+            topic_id: body.topic_id,
+            topic_name: "Cloud Security",
+            difficulty: body.difficulty,
+            text: body.text,
+            option_a: body.option_a,
+            option_b: body.option_b,
+            option_c: body.option_c,
+            option_d: body.option_d,
+            correct_option: body.correct_option,
+            status: "PENDING",
+            rejection_reason: null,
+            created_at: "2026-12-10T10:00:00Z",
+            updated_at: "2026-12-10T10:00:00Z",
           },
-          422
+          201
         );
       }
       return jsonResponse({}, 404);
@@ -140,6 +163,16 @@ describe("SentinelExam Frontend", () => {
     renderWithRouter("/setter/submit");
     await screen.findByLabelText(/question text/i);
 
+    // Create a new topic inline
+    await user.click(screen.getByRole("button", { name: /create new topic/i }));
+    await user.type(screen.getByLabelText(/new topic name/i), "Cloud Security");
+    await user.click(screen.getByRole("button", { name: /add topic/i }));
+
+    await screen.findByText(/topic "cloud security" created and selected/i);
+    const select = screen.getByLabelText(/examination topic/i) as HTMLSelectElement;
+    expect(select.value).toBe("9");
+
+    // 422 validation display
     await user.type(screen.getByLabelText(/question text/i), "short");
     await user.type(screen.getByLabelText(/option a/i), "One");
     await user.type(screen.getByLabelText(/option b/i), "Two");
@@ -153,22 +186,21 @@ describe("SentinelExam Frontend", () => {
     ).toBeGreaterThanOrEqual(1);
   });
 
-  it("allows ADMIN to verify paper integrity on PaperDetailsPage and hides setter nav", async () => {
+  it("allows unified ADMIN/TRUSTEE to verify paper integrity and hides setter nav", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === "/api/me") {
         return jsonResponse({
-          id: 1,
           username: "admin",
           role: "ADMIN",
+          is_active: true,
           created_at: "2026-12-10T10:00:00Z",
         });
       }
       if (url === "/api/admin/papers/5" && !init?.method) {
         return jsonResponse({
           id: 5,
-          created_by: 1,
           creator_username: "admin",
           created_at: "2026-12-10T10:00:00Z",
           random_seed: 42,
@@ -180,7 +212,7 @@ describe("SentinelExam Frontend", () => {
               position: 1,
               question: {
                 id: 1,
-                setter_id: 2,
+                public_id: "q-uuid-1",
                 setter_username: "setter1",
                 topic_id: 1,
                 topic_name: "Network Security",
@@ -193,7 +225,6 @@ describe("SentinelExam Frontend", () => {
                 correct_option: "A",
                 status: "APPROVED",
                 normalized_hash: "h1",
-                reviewed_by: 1,
                 reviewer_username: "admin",
                 reviewed_at: "2026-12-10T09:50:00Z",
                 rejection_reason: null,
@@ -223,6 +254,7 @@ describe("SentinelExam Frontend", () => {
 
     await screen.findByRole("heading", { name: /paper details #5/i });
     expect(screen.getByRole("link", { name: /question bank/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /centres & key release/i })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /submit question/i })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /verify fingerprint/i }));
@@ -231,11 +263,131 @@ describe("SentinelExam Frontend", () => {
     });
   });
 
-  it("allows ADMIN to inspect, approve, and reject questions with required reason", async () => {
+  it("renders Shamir 3-of-5 key release progress and enforces threshold in CentresReleasePage", async () => {
+    const user = userEvent.setup();
+    let sharesCollected = 2;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/me") {
+        return jsonResponse({
+          username: "admin3",
+          role: "ADMIN",
+          is_active: true,
+          created_at: "2026-12-10T10:00:00Z",
+        });
+      }
+      if (url === "/api/admin/centres") {
+        return jsonResponse([
+          {
+            code: "CTR-NORTH",
+            name: "North Zone",
+            location: "Bengaluru",
+            is_active: true,
+            created_at: "2026-12-10T10:00:00Z",
+          },
+        ]);
+      }
+      if (url === "/api/admin/papers") {
+        return jsonResponse([
+          {
+            id: 1,
+            creator_username: "admin",
+            created_at: "2026-12-10T10:00:00Z",
+            random_seed: 42,
+            fingerprint_sha256: "f".repeat(64),
+            question_count: 10,
+          },
+        ]);
+      }
+      if (url === "/api/admin/distributions") {
+        return jsonResponse([]);
+      }
+      if (url === "/api/admin/key-release/roster") {
+        return jsonResponse({
+          initialized: true,
+          threshold: 3,
+          total_shares: 5,
+          custodians: [
+            { username: "admin", is_active: true },
+            { username: "admin2", is_active: true },
+            { username: "admin3", is_active: true },
+            { username: "admin4", is_active: true },
+            { username: "admin5", is_active: true },
+          ],
+        });
+      }
+      if (url === "/api/admin/key-release/sessions" && !init?.method) {
+        return jsonResponse([
+          {
+            session_uid: "sess-1",
+            distribution_uid: "dist-1",
+            paper_id: 1,
+            centre_code: "CTR-NORTH",
+            status: sharesCollected >= 3 ? "AUTHORIZED" : "OPEN",
+            required_threshold: 3,
+            total_custodians: 5,
+            shares_collected: sharesCollected,
+            threshold_reached: sharesCollected >= 3,
+            contributed_by: sharesCollected >= 3 ? ["admin", "admin2", "admin3"] : ["admin", "admin2"],
+            current_user_is_custodian: true,
+            current_user_has_contributed: sharesCollected >= 3,
+            initiated_by_username: "admin",
+            created_at: "2026-12-10T10:00:00Z",
+            authorized_at: null,
+            released_at: null,
+          },
+        ]);
+      }
+      if (url.endsWith("/contribute") && init?.method === "POST") {
+        sharesCollected = 3;
+        return jsonResponse({
+          session_uid: "sess-1",
+          distribution_uid: "dist-1",
+          paper_id: 1,
+          centre_code: "CTR-NORTH",
+          status: "AUTHORIZED",
+          required_threshold: 3,
+          total_custodians: 5,
+          shares_collected: 3,
+          threshold_reached: true,
+          contributed_by: ["admin", "admin2", "admin3"],
+          current_user_is_custodian: true,
+          current_user_has_contributed: true,
+          initiated_by_username: "admin",
+          created_at: "2026-12-10T10:00:00Z",
+          authorized_at: "2026-12-10T10:02:00Z",
+          released_at: null,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderWithRouter("/admin/release");
+    await screen.findByText(/2 \/ 5 shares collected/i);
+    const releaseBtn = screen.getByRole("button", {
+      name: /reconstruct master key & release paper/i,
+    });
+    expect(releaseBtn).toBeDisabled();
+
+    await user.type(
+      screen.getByLabelText(/shamir share for ctr-north/i),
+      "SSS1:3:deadbeef"
+    );
+    await user.click(screen.getByRole("button", { name: /submit my share/i }));
+
+    await screen.findByText(/3 \/ 5 shares collected/i);
+    expect(screen.getByText(/3-of-5 threshold reached/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /reconstruct master key & release paper/i })
+    ).toBeEnabled();
+  });
+
+  it("allows ADMIN to inspect and reject questions with required reason", async () => {
     const user = userEvent.setup();
     const pendingQuestion = {
       id: 21,
-      setter_id: 2,
+      public_id: "q-21",
       setter_username: "setter1",
       topic_id: 1,
       topic_name: "Network Security",
@@ -248,7 +400,6 @@ describe("SentinelExam Frontend", () => {
       correct_option: "A",
       status: "PENDING",
       normalized_hash: "h21",
-      reviewed_by: null,
       reviewer_username: null,
       reviewed_at: null,
       rejection_reason: null,
@@ -260,17 +411,19 @@ describe("SentinelExam Frontend", () => {
       const url = String(input);
       if (url === "/api/me") {
         return jsonResponse({
-          id: 1,
           username: "admin",
           role: "ADMIN",
+          is_active: true,
           created_at: "2026-12-10T10:00:00Z",
         });
       }
       if (url === "/api/topics") {
-        return jsonResponse([{ id: 1, name: "Network Security" }]);
+        return jsonResponse([{ id: 1, name: "Network Security", is_active: true }]);
       }
       if (url === "/api/admin/setters") {
-        return jsonResponse([{ id: 2, username: "setter1" }]);
+        return jsonResponse([
+          { username: "setter1", is_active: true, created_at: "2026-12-10T10:00:00Z" },
+        ]);
       }
       if (url.startsWith("/api/admin/questions?")) {
         return jsonResponse({
@@ -289,7 +442,6 @@ describe("SentinelExam Frontend", () => {
         return jsonResponse({
           ...pendingQuestion,
           status: "REJECTED",
-          reviewed_by: 1,
           reviewer_username: "admin",
           rejection_reason: body.reason,
         });

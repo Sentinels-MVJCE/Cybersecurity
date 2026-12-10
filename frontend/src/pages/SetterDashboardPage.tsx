@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { ApiError, fetchMyQuestions } from "../api/client";
-import type { PaginatedQuestions, Question } from "../api/types";
+import type { PaginatedSetterQuestions, SetterQuestion } from "../api/types";
 import { StatusBadge } from "../components/StatusBadge";
 
 export function SetterDashboardPage() {
-  const [data, setData] = useState<PaginatedQuestions | null>(null);
+  const navigate = useNavigate();
+  const [data, setData] = useState<PaginatedSetterQuestions | null>(null);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<Question | null>(null);
+  const [selected, setSelected] = useState<SetterQuestion | null>(null);
 
   const loadQuestions = useCallback(async (targetPage: number) => {
     setLoading(true);
@@ -39,7 +40,7 @@ export function SetterDashboardPage() {
         <div>
           <h2 className="page-title">Setter Dashboard</h2>
           <p className="page-subtitle">
-            Track your authored questions, review feedback, and revise pending or rejected items.
+            Track your submitted questions, review status, and revise pending or rejected items.
           </p>
         </div>
         <Link to="/setter/submit" className="btn btn-primary">
@@ -53,15 +54,15 @@ export function SetterDashboardPage() {
           <div className="card-value">{data?.total ?? "—"}</div>
         </div>
         <div className="card">
-          <div className="card-label">Pending (This Page)</div>
+          <div className="card-label">Pending Review</div>
           <div className="card-value">{loading ? "—" : pendingCount}</div>
         </div>
         <div className="card">
-          <div className="card-label">Approved (This Page)</div>
+          <div className="card-label">Approved</div>
           <div className="card-value">{loading ? "—" : approvedCount}</div>
         </div>
         <div className="card">
-          <div className="card-label">Rejected (This Page)</div>
+          <div className="card-label">Rejected</div>
           <div className="card-value">{loading ? "—" : rejectedCount}</div>
         </div>
       </div>
@@ -75,7 +76,9 @@ export function SetterDashboardPage() {
       {selected && (
         <div className="panel">
           <div className="panel-header">
-            <h3 className="panel-title">Question #{selected.id} Detail</h3>
+            <h3 className="panel-title">
+              Question Detail — {selected.topic_name} ({selected.difficulty})
+            </h3>
             <button
               type="button"
               className="btn btn-sm"
@@ -93,7 +96,8 @@ export function SetterDashboardPage() {
           </ul>
           <p>
             <strong>Correct Option:</strong> {selected.correct_option} |{" "}
-            <strong>Status:</strong> <StatusBadge status={selected.status} />
+            <strong>Status:</strong> <StatusBadge status={selected.status} /> |{" "}
+            <strong>Submitted:</strong> {new Date(selected.created_at).toLocaleString()}
           </p>
           {selected.rejection_reason && (
             <div className="alert alert-error">
@@ -109,7 +113,7 @@ export function SetterDashboardPage() {
         </div>
 
         {loading ? (
-          <p>Loading your question bank...</p>
+          <p>Loading your questions...</p>
         ) : items.length === 0 ? (
           <p>You have not submitted any questions yet.</p>
         ) : (
@@ -118,19 +122,18 @@ export function SetterDashboardPage() {
               <table>
                 <thead>
                   <tr>
-                    <th>ID</th>
                     <th>Topic</th>
                     <th>Difficulty</th>
                     <th>Question</th>
                     <th>Status</th>
+                    <th>Submitted</th>
                     <th>Rejection Reason</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {items.map((q) => (
-                    <tr key={q.id}>
-                      <td className="mono">#{q.id}</td>
+                    <tr key={q.public_id}>
                       <td>{q.topic_name}</td>
                       <td>
                         <span className="badge badge-neutral">{q.difficulty}</span>
@@ -139,6 +142,7 @@ export function SetterDashboardPage() {
                       <td>
                         <StatusBadge status={q.status} />
                       </td>
+                      <td>{new Date(q.created_at).toLocaleDateString()}</td>
                       <td>{q.rejection_reason ?? "—"}</td>
                       <td>
                         <div className="actions-row">
@@ -150,12 +154,17 @@ export function SetterDashboardPage() {
                             View
                           </button>
                           {q.status !== "APPROVED" ? (
-                            <Link
-                              to={`/setter/questions/${q.id}/edit`}
+                            <button
+                              type="button"
                               className="btn btn-sm btn-primary"
+                              onClick={() =>
+                                navigate("/setter/edit", {
+                                  state: { questionRef: q.public_id },
+                                })
+                              }
                             >
                               Edit
-                            </Link>
+                            </button>
                           ) : (
                             <span className="badge badge-neutral">Immutable</span>
                           )}

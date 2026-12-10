@@ -50,7 +50,7 @@ export function QuestionBankPage() {
     try {
       const res = await fetchAdminQuestions({
         topicId: topicFilter ? Number(topicFilter) : undefined,
-        setterId: setterFilter ? Number(setterFilter) : undefined,
+        setterUsername: setterFilter || undefined,
         status: statusFilter ? (statusFilter as QuestionStatus) : undefined,
         page,
         pageSize: 10,
@@ -259,8 +259,8 @@ export function QuestionBankPage() {
             >
               <option value="">All Setters</option>
               {setters.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.username}
+                <option key={s.username} value={s.username}>
+                  {s.username} {!s.is_active ? "(Inactive)" : ""}
                 </option>
               ))}
             </select>

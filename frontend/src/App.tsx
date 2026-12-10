@@ -3,6 +3,9 @@ import { AppShell } from "./components/AppShell";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { AdminDashboardPage } from "./pages/AdminDashboardPage";
+import { AdminManagePage } from "./pages/AdminManagePage";
+import { AuditLogsPage } from "./pages/AuditLogsPage";
+import { CentresReleasePage } from "./pages/CentresReleasePage";
 import { LoginPage } from "./pages/LoginPage";
 import { PaperDetailsPage } from "./pages/PaperDetailsPage";
 import { PaperGeneratorPage } from "./pages/PaperGeneratorPage";
@@ -33,10 +36,7 @@ export function AppRoutes() {
         <Route element={<AppShell />}>
           <Route path="/setter" element={<SetterDashboardPage />} />
           <Route path="/setter/submit" element={<QuestionSubmissionPage />} />
-          <Route
-            path="/setter/questions/:questionId/edit"
-            element={<QuestionSubmissionPage />}
-          />
+          <Route path="/setter/edit" element={<QuestionSubmissionPage />} />
         </Route>
       </Route>
 
@@ -44,8 +44,11 @@ export function AppRoutes() {
         <Route element={<AppShell />}>
           <Route path="/admin" element={<AdminDashboardPage />} />
           <Route path="/admin/questions" element={<QuestionBankPage />} />
+          <Route path="/admin/manage" element={<AdminManagePage />} />
           <Route path="/admin/papers" element={<PaperGeneratorPage />} />
           <Route path="/admin/papers/:paperId" element={<PaperDetailsPage />} />
+          <Route path="/admin/release" element={<CentresReleasePage />} />
+          <Route path="/admin/audit" element={<AuditLogsPage />} />
         </Route>
       </Route>
 

@@ -1,17 +1,24 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   ApiError,
   createQuestion,
-  fetchQuestion,
+  createTopic,
+  fetchSetterQuestion,
   fetchTopics,
-  updateQuestion,
+  updateSetterQuestion,
 } from "../api/client";
 import type { CorrectOption, Difficulty, Topic } from "../api/types";
 
+interface EditLocationState {
+  questionRef?: string;
+}
+
 export function QuestionSubmissionPage() {
-  const { questionId } = useParams<{ questionId: string }>();
-  const isEdit = Boolean(questionId);
+  const location = useLocation();
+  const state = (location.state as EditLocationState | null) ?? null;
+  const questionRef = state?.questionRef ?? null;
+  const isEdit = Boolean(questionRef);
   const navigate = useNavigate();
 
   const [topics, setTopics] = useState<Topic[]>([]);
@@ -23,6 +30,13 @@ export function QuestionSubmissionPage() {
   const [optionC, setOptionC] = useState("");
   const [optionD, setOptionD] = useState("");
   const [correctOption, setCorrectOption] = useState<CorrectOption>("A");
+
+  // Inline topic creation state
+  const [showNewTopic, setShowNewTopic] = useState(false);
+  const [newTopicName, setNewTopicName] = useState("");
+  const [creatingTopic, setCreatingTopic] = useState(false);
+  const [topicError, setTopicError] = useState<string | null>(null);
+  const [topicNotice, setTopicNotice] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -43,8 +57,8 @@ export function QuestionSubmissionPage() {
           setTopicId(String(topicList[0].id));
         }
 
-        if (isEdit && questionId) {
-          const q = await fetchQuestion(Number(questionId));
+        if (isEdit && questionRef) {
+          const q = await fetchSetterQuestion(questionRef);
           if (!active) return;
           setTopicId(String(q.topic_id));
           setDifficulty(q.difficulty);
@@ -67,7 +81,37 @@ export function QuestionSubmissionPage() {
     return () => {
       active = false;
     };
-  }, [isEdit, questionId]);
+  }, [isEdit, questionRef]);
+
+  const handleCreateTopic = async () => {
+    const trimmed = newTopicName.trim().replace(/\s+/g, " ");
+    setTopicError(null);
+    setTopicNotice(null);
+    if (trimmed.length < 2) {
+      setTopicError("Topic name must be at least 2 characters.");
+      return;
+    }
+    if (trimmed.length > 100) {
+      setTopicError("Topic name must not exceed 100 characters.");
+      return;
+    }
+
+    setCreatingTopic(true);
+    try {
+      const created = await createTopic(trimmed);
+      setTopics((prev) =>
+        [...prev, created].sort((a, b) => a.name.localeCompare(b.name))
+      );
+      setTopicId(String(created.id));
+      setNewTopicName("");
+      setShowNewTopic(false);
+      setTopicNotice(`Topic "${created.name}" created and selected.`);
+    } catch (err) {
+      setTopicError(err instanceof ApiError ? err.message : "Failed to create topic");
+    } finally {
+      setCreatingTopic(false);
+    }
+  };
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -88,13 +132,13 @@ export function QuestionSubmissionPage() {
     };
 
     try {
-      if (isEdit && questionId) {
-        await updateQuestion(Number(questionId), payload);
+      if (isEdit && questionRef) {
+        await updateSetterQuestion(questionRef, payload);
         setSuccess("Question updated and returned to PENDING review.");
         setTimeout(() => navigate("/setter"), 400);
       } else {
-        const created = await createQuestion(payload);
-        setSuccess(`Question #${created.id} submitted with status PENDING.`);
+        await createQuestion(payload);
+        setSuccess("Question submitted with status PENDING for admin review.");
         setText("");
         setOptionA("");
         setOptionB("");
@@ -119,12 +163,12 @@ export function QuestionSubmissionPage() {
       <div className="page-header">
         <div>
           <h2 className="page-title">
-            {isEdit ? `Edit Question #${questionId}` : "Submit Question"}
+            {isEdit ? "Revise Question" : "Submit Question"}
           </h2>
           <p className="page-subtitle">
             {isEdit
               ? "Revising a PENDING or REJECTED question returns it to PENDING status."
-              : "All new submissions enter PENDING review and are checked for duplicate content."}
+              : "Select an existing topic or create a new topic, then submit your question for review."}
           </p>
         </div>
         <Link to="/setter" className="btn">
@@ -142,6 +186,11 @@ export function QuestionSubmissionPage() {
           {success}
         </div>
       )}
+      {topicNotice && (
+        <div className="alert alert-info" role="status">
+          {topicNotice}
+        </div>
+      )}
 
       <div className="panel">
         {loading ? (
@@ -150,20 +199,33 @@ export function QuestionSubmissionPage() {
           <form className="form-grid" onSubmit={(e) => void handleSubmit(e)}>
             <div className="form-row-2">
               <div className="field">
-                <label htmlFor="topic_id">Topic</label>
-                <select
-                  id="topic_id"
-                  className="select"
-                  value={topicId}
-                  onChange={(e) => setTopicId(e.target.value)}
-                  required
-                >
-                  {topics.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
-                </select>
+                <label htmlFor="topic_id">Examination Topic</label>
+                <div className="actions-row">
+                  <select
+                    id="topic_id"
+                    className="select"
+                    style={{ flex: 1 }}
+                    value={topicId}
+                    onChange={(e) => setTopicId(e.target.value)}
+                    required
+                  >
+                    {topics.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      setShowNewTopic((v) => !v);
+                      setTopicError(null);
+                    }}
+                  >
+                    {showNewTopic ? "Cancel" : "Create new topic"}
+                  </button>
+                </div>
                 {fieldErrors.topic_id && (
                   <span className="field-error">{fieldErrors.topic_id}</span>
                 )}
@@ -186,6 +248,34 @@ export function QuestionSubmissionPage() {
                 )}
               </div>
             </div>
+
+            {showNewTopic && (
+              <div className="panel" style={{ marginBottom: 0, backgroundColor: "var(--bg-elevated)" }}>
+                <div className="field">
+                  <label htmlFor="new_topic_name">New Topic Name</label>
+                  <div className="actions-row">
+                    <input
+                      id="new_topic_name"
+                      className="input"
+                      style={{ flex: 1 }}
+                      placeholder="e.g. Cloud & Container Security"
+                      value={newTopicName}
+                      onChange={(e) => setNewTopicName(e.target.value)}
+                      maxLength={100}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={creatingTopic}
+                      onClick={() => void handleCreateTopic()}
+                    >
+                      {creatingTopic ? "Adding..." : "Add Topic"}
+                    </button>
+                  </div>
+                  {topicError && <span className="field-error">{topicError}</span>}
+                </div>
+              </div>
+            )}
 
             <div className="field">
               <label htmlFor="question_text">Question Text (10–2000 characters)</label>

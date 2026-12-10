@@ -1,11 +1,13 @@
-"""Database entity definitions for Phase 1."""
+"""Database entity definitions."""
 
 from __future__ import annotations
 
 import enum
+import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Enum as SAEnum,
     ForeignKey,
@@ -46,6 +48,10 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(microsecond=0)
 
 
+def new_uuid() -> str:
+    return str(uuid.uuid4())
+
+
 class UserRole(str, enum.Enum):
     SETTER = "SETTER"
     ADMIN = "ADMIN"
@@ -63,6 +69,19 @@ class QuestionStatus(str, enum.Enum):
     REJECTED = "REJECTED"
 
 
+class DistributionStatus(str, enum.Enum):
+    SEALED = "SEALED"
+    RELEASED = "RELEASED"
+    REVOKED = "REVOKED"
+
+
+class KeySessionStatus(str, enum.Enum):
+    OPEN = "OPEN"
+    AUTHORIZED = "AUTHORIZED"
+    RELEASED = "RELEASED"
+    EXPIRED = "EXPIRED"
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -72,6 +91,7 @@ class User(Base):
     role: Mapped[UserRole] = mapped_column(
         SAEnum(UserRole, name="user_role"), nullable=False
     )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utc_now, nullable=False
     )
@@ -84,6 +104,10 @@ class User(Base):
         back_populates="reviewer",
         foreign_keys="Question.reviewed_by",
     )
+    key_custodian: Mapped["KeyCustodian | None"] = relationship(
+        back_populates="user",
+        uselist=False,
+    )
 
 
 class Topic(Base):
@@ -91,14 +115,28 @@ class Topic(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    normalized_name: Mapped[str] = mapped_column(
+        String(120), unique=True, nullable=False, index=True
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
 
     questions: Mapped[list["Question"]] = relationship(back_populates="topic")
+    creator: Mapped["User | None"] = relationship(foreign_keys=[created_by])
 
 
 class Question(Base):
     __tablename__ = "questions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
     setter_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
     )
@@ -184,3 +222,161 @@ class PaperQuestion(Base):
 
     paper: Mapped["Paper"] = relationship(back_populates="paper_questions")
     question: Mapped["Question"] = relationship()
+
+
+class MasterKeyConfig(Base):
+    __tablename__ = "master_key_config"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_key_b64: Mapped[str] = mapped_column(String(128), nullable=False)
+    priv_key_check_hmac: Mapped[str] = mapped_column(String(64), nullable=False)
+    threshold: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    total_shares: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+
+class KeyCustodian(Base):
+    __tablename__ = "key_custodians"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False
+    )
+    share_index: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
+    share_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    user: Mapped["User"] = relationship(back_populates="key_custodian")
+
+
+class ExamCentre(Base):
+    __tablename__ = "exam_centres"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    location: Mapped[str] = mapped_column(String(200), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+
+class PaperDistribution(Base):
+    __tablename__ = "paper_distributions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    distribution_uid: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    paper_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("papers.id", ondelete="RESTRICT"), nullable=False
+    )
+    centre_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("exam_centres.id", ondelete="RESTRICT"), nullable=False
+    )
+    status: Mapped[DistributionStatus] = mapped_column(
+        SAEnum(DistributionStatus, name="distribution_status"),
+        default=DistributionStatus.SEALED,
+        nullable=False,
+    )
+    ephemeral_pub_b64: Mapped[str] = mapped_column(String(128), nullable=False)
+    wrapped_dek_b64: Mapped[str] = mapped_column(Text, nullable=False)
+    wrap_nonce_b64: Mapped[str] = mapped_column(String(64), nullable=False)
+    ciphertext_b64: Mapped[str] = mapped_column(Text, nullable=False)
+    payload_nonce_b64: Mapped[str] = mapped_column(String(64), nullable=False)
+    watermark_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    released_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    released_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+    paper: Mapped["Paper"] = relationship()
+    centre: Mapped["ExamCentre"] = relationship()
+    creator: Mapped["User"] = relationship(foreign_keys=[created_by])
+    releaser: Mapped["User | None"] = relationship(foreign_keys=[released_by])
+
+
+class KeyReleaseSession(Base):
+    __tablename__ = "key_release_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_uid: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    distribution_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("paper_distributions.id", ondelete="CASCADE"), nullable=False
+    )
+    initiated_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    status: Mapped[KeySessionStatus] = mapped_column(
+        SAEnum(KeySessionStatus, name="key_session_status"),
+        default=KeySessionStatus.OPEN,
+        nullable=False,
+    )
+    required_threshold: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    authorized_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    released_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+    distribution: Mapped["PaperDistribution"] = relationship()
+    initiator: Mapped["User"] = relationship(foreign_keys=[initiated_by])
+    contributions: Mapped[list["KeyReleaseContribution"]] = relationship(
+        back_populates="session",
+        cascade="all, delete-orphan",
+    )
+
+
+class KeyReleaseContribution(Base):
+    __tablename__ = "key_release_contributions"
+    __table_args__ = (
+        UniqueConstraint("session_id", "custodian_id", name="uq_session_custodian"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("key_release_sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    custodian_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("key_custodians.id", ondelete="RESTRICT"), nullable=False
+    )
+    share_payload: Mapped[str | None] = mapped_column(Text, nullable=True)
+    contributed_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    session: Mapped["KeyReleaseSession"] = relationship(back_populates="contributions")
+    custodian: Mapped["KeyCustodian"] = relationship()
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_type: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    actor_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    actor_username: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_ref: Mapped[str] = mapped_column(String(128), nullable=False)
+    details_json: Mapped[str] = mapped_column(Text, nullable=False)
+    prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    event_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )

@@ -1,13 +1,22 @@
 import type {
+  ExamCentre,
+  KeyCustodianRoster,
+  KeyReleaseSession,
+  PaginatedAuditLogs,
   PaginatedQuestions,
+  PaginatedSetterQuestions,
   PaperDetail,
+  PaperDistribution,
   PaperSummary,
   PaperVerifyResult,
   Question,
   QuestionPayload,
   QuestionStatus,
+  ReconstructReleaseResult,
+  SetterQuestion,
   SetterSummary,
   Topic,
+  TopicAdmin,
   User,
 } from "./types";
 
@@ -90,27 +99,37 @@ export function fetchTopics(): Promise<Topic[]> {
   return request<Topic[]>("/api/topics");
 }
 
-export function fetchMyQuestions(page = 1, pageSize = 20): Promise<PaginatedQuestions> {
+export function createTopic(name: string): Promise<Topic> {
+  return request<Topic>("/api/topics", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+}
+
+export function fetchMyQuestions(page = 1, pageSize = 20): Promise<PaginatedSetterQuestions> {
   const params = new URLSearchParams({
     page: String(page),
     page_size: String(pageSize),
   });
-  return request<PaginatedQuestions>(`/api/questions/mine?${params.toString()}`);
+  return request<PaginatedSetterQuestions>(`/api/questions/mine?${params.toString()}`);
 }
 
-export function fetchQuestion(questionId: number): Promise<Question> {
-  return request<Question>(`/api/questions/${questionId}`);
+export function fetchSetterQuestion(publicId: string): Promise<SetterQuestion> {
+  return request<SetterQuestion>(`/api/questions/${publicId}`);
 }
 
-export function createQuestion(payload: QuestionPayload): Promise<Question> {
-  return request<Question>("/api/questions", {
+export function createQuestion(payload: QuestionPayload): Promise<SetterQuestion> {
+  return request<SetterQuestion>("/api/questions", {
     method: "POST",
     body: JSON.stringify(payload),
   });
 }
 
-export function updateQuestion(questionId: number, payload: QuestionPayload): Promise<Question> {
-  return request<Question>(`/api/questions/${questionId}`, {
+export function updateSetterQuestion(
+  publicId: string,
+  payload: QuestionPayload
+): Promise<SetterQuestion> {
+  return request<SetterQuestion>(`/api/questions/${publicId}`, {
     method: "PUT",
     body: JSON.stringify(payload),
   });
@@ -120,9 +139,50 @@ export function fetchAdminSetters(): Promise<SetterSummary[]> {
   return request<SetterSummary[]>("/api/admin/setters");
 }
 
+export function createSetterAccount(
+  username: string,
+  password: string
+): Promise<SetterSummary> {
+  return request<SetterSummary>("/api/admin/setters", {
+    method: "POST",
+    body: JSON.stringify({ username, password }),
+  });
+}
+
+export function updateSetterStatus(
+  username: string,
+  is_active: boolean
+): Promise<SetterSummary> {
+  return request<SetterSummary>(`/api/admin/setters/${encodeURIComponent(username)}/status`, {
+    method: "PATCH",
+    body: JSON.stringify({ is_active }),
+  });
+}
+
+export function fetchAdminTopics(): Promise<TopicAdmin[]> {
+  return request<TopicAdmin[]>("/api/admin/topics");
+}
+
+export function adminCreateTopic(name: string): Promise<TopicAdmin> {
+  return request<TopicAdmin>("/api/admin/topics", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+}
+
+export function adminUpdateTopic(
+  topicId: number,
+  payload: { name?: string; is_active?: boolean }
+): Promise<TopicAdmin> {
+  return request<TopicAdmin>(`/api/admin/topics/${topicId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
 export interface AdminQuestionFilters {
   topicId?: number;
-  setterId?: number;
+  setterUsername?: string;
   status?: QuestionStatus;
   page?: number;
   pageSize?: number;
@@ -133,7 +193,7 @@ export function fetchAdminQuestions(
 ): Promise<PaginatedQuestions> {
   const params = new URLSearchParams();
   if (filters.topicId) params.set("topic_id", String(filters.topicId));
-  if (filters.setterId) params.set("setter_id", String(filters.setterId));
+  if (filters.setterUsername) params.set("setter_username", filters.setterUsername);
   if (filters.status) params.set("status", filters.status);
   params.set("page", String(filters.page ?? 1));
   params.set("page_size", String(filters.pageSize ?? 20));
@@ -176,4 +236,90 @@ export function verifyPaper(paperId: number): Promise<PaperVerifyResult> {
   return request<PaperVerifyResult>(`/api/admin/papers/${paperId}/verify`, {
     method: "POST",
   });
+}
+
+export function fetchExamCentres(): Promise<ExamCentre[]> {
+  return request<ExamCentre[]>("/api/admin/centres");
+}
+
+export function createExamCentre(payload: {
+  code: string;
+  name: string;
+  location: string;
+}): Promise<ExamCentre> {
+  return request<ExamCentre>("/api/admin/centres", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateExamCentre(
+  code: string,
+  payload: { name?: string; location?: string; is_active?: boolean }
+): Promise<ExamCentre> {
+  return request<ExamCentre>(`/api/admin/centres/${encodeURIComponent(code)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchDistributions(): Promise<PaperDistribution[]> {
+  return request<PaperDistribution[]>("/api/admin/distributions");
+}
+
+export function sealPaperForCentre(
+  paper_id: number,
+  centre_code: string
+): Promise<PaperDistribution> {
+  return request<PaperDistribution>("/api/admin/distributions", {
+    method: "POST",
+    body: JSON.stringify({ paper_id, centre_code }),
+  });
+}
+
+export function fetchKeyCustodianRoster(): Promise<KeyCustodianRoster> {
+  return request<KeyCustodianRoster>("/api/admin/key-release/roster");
+}
+
+export function fetchKeyReleaseSessions(): Promise<KeyReleaseSession[]> {
+  return request<KeyReleaseSession[]>("/api/admin/key-release/sessions");
+}
+
+export function openKeyReleaseSession(distribution_uid: string): Promise<KeyReleaseSession> {
+  return request<KeyReleaseSession>("/api/admin/key-release/sessions", {
+    method: "POST",
+    body: JSON.stringify({ distribution_uid }),
+  });
+}
+
+export function contributeKeyShare(
+  sessionUid: string,
+  share: string
+): Promise<KeyReleaseSession> {
+  return request<KeyReleaseSession>(
+    `/api/admin/key-release/sessions/${encodeURIComponent(sessionUid)}/contribute`,
+    {
+      method: "POST",
+      body: JSON.stringify({ share }),
+    }
+  );
+}
+
+export function reconstructAndRelease(
+  sessionUid: string
+): Promise<ReconstructReleaseResult> {
+  return request<ReconstructReleaseResult>(
+    `/api/admin/key-release/sessions/${encodeURIComponent(sessionUid)}/reconstruct-release`,
+    {
+      method: "POST",
+    }
+  );
+}
+
+export function fetchAuditLogs(page = 1, pageSize = 25): Promise<PaginatedAuditLogs> {
+  const params = new URLSearchParams({
+    page: String(page),
+    page_size: String(pageSize),
+  });
+  return request<PaginatedAuditLogs>(`/api/admin/audit-logs?${params.toString()}`);
 }

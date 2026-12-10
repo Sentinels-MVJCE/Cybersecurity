@@ -1,13 +1,17 @@
-"""Idempotent database seed script for Phase 1.
+"""Idempotent database seed script.
 
 Creates:
-- 1 admin user and 2 setter users (credentials strictly from environment variables)
-- 2 lookup topics
+- 5 unified Admin/Trustee accounts (1 primary + 4 custodian peers, credentials from env)
+- 2 Setter accounts (credentials from env)
+- 2 lookup topics + 2 sample exam centres
 - 20 APPROVED questions (10 per topic, 10 per setter, mixed difficulties)
+- 3-of-5 Shamir Master Key ceremony across the 5 Admin custodians (plaintext shares
+  are never stored in the database; written once locally to gitignored .custodian_shares.json)
 """
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -22,9 +26,22 @@ if str(BACKEND_DIR) not in sys.path:
 from app.core.auth import hash_password
 from app.core.config import SeedSettings, get_seed_settings
 from app.core.db import get_session_factory
-from app.models import Difficulty, Question, QuestionStatus, Topic, User, UserRole
-from app.models.entities import utc_now
-from app.services.question_service import compute_question_normalized_hash
+from app.models import (
+    Difficulty,
+    ExamCentre,
+    MasterKeyConfig,
+    Question,
+    QuestionStatus,
+    Topic,
+    User,
+    UserRole,
+)
+from app.models.entities import new_uuid, utc_now
+from app.services.key_release_service import initialize_master_key_ceremony
+from app.services.question_service import (
+    compute_question_normalized_hash,
+    normalize_topic_name,
+)
 
 TOPIC_NETWORK = "Network Security"
 TOPIC_CRYPTO = "Cryptography & Authentication"
@@ -269,6 +286,7 @@ def _get_or_create_user(
         username=username,
         password_hash=hash_password(password),
         role=role,
+        is_active=True,
         created_at=utc_now(),
     )
     db.add(user)
@@ -276,24 +294,65 @@ def _get_or_create_user(
     return user
 
 
-def _get_or_create_topic(db: Session, name: str) -> Topic:
-    existing = db.scalar(select(Topic).where(Topic.name == name))
+def _get_or_create_topic(db: Session, name: str, actor_id: int) -> Topic:
+    cleaned, normalized = normalize_topic_name(name)
+    existing = db.scalar(select(Topic).where(Topic.normalized_name == normalized))
     if existing is not None:
         return existing
-    topic = Topic(name=name)
+    topic = Topic(
+        name=cleaned,
+        normalized_name=normalized,
+        is_active=True,
+        created_by=actor_id,
+        created_at=utc_now(),
+    )
     db.add(topic)
     db.flush()
     return topic
 
 
-def seed_database(db: Session, seed_settings: SeedSettings) -> dict[str, int]:
-    """Idempotently populate Phase 1 users, topics, and 20 APPROVED questions."""
-    admin = _get_or_create_user(
+def _get_or_create_centre(
+    db: Session, *, code: str, name: str, location: str
+) -> ExamCentre:
+    existing = db.scalar(select(ExamCentre).where(ExamCentre.code == code))
+    if existing is not None:
+        return existing
+    centre = ExamCentre(
+        code=code,
+        name=name,
+        location=location,
+        is_active=True,
+        created_at=utc_now(),
+    )
+    db.add(centre)
+    db.flush()
+    return centre
+
+
+def seed_database(
+    db: Session,
+    seed_settings: SeedSettings,
+    *,
+    custodian_shares_output_path: Path | None = None,
+) -> dict[str, object]:
+    """Idempotently populate admins, setters, topics, centres, questions, and Shamir 3-of-5 ceremony."""
+    primary_admin = _get_or_create_user(
         db,
         username=seed_settings.admin_username,
         password=seed_settings.admin_password,
         role=UserRole.ADMIN,
     )
+    admin_custodians: list[User] = [primary_admin]
+    for uname, upass in seed_settings.extra_admins:
+        admin_custodians.append(
+            _get_or_create_user(
+                db,
+                username=uname,
+                password=upass,
+                role=UserRole.ADMIN,
+            )
+        )
+
     setter1 = _get_or_create_user(
         db,
         username=seed_settings.setter1_username,
@@ -308,10 +367,17 @@ def seed_database(db: Session, seed_settings: SeedSettings) -> dict[str, int]:
     )
 
     topic_map = {
-        TOPIC_NETWORK: _get_or_create_topic(db, TOPIC_NETWORK),
-        TOPIC_CRYPTO: _get_or_create_topic(db, TOPIC_CRYPTO),
+        TOPIC_NETWORK: _get_or_create_topic(db, TOPIC_NETWORK, primary_admin.id),
+        TOPIC_CRYPTO: _get_or_create_topic(db, TOPIC_CRYPTO, primary_admin.id),
     }
     setter_map = {"setter1": setter1, "setter2": setter2}
+
+    _get_or_create_centre(
+        db, code="CTR-NORTH", name="North Zone Exam Centre", location="Bengaluru North"
+    )
+    _get_or_create_centre(
+        db, code="CTR-SOUTH", name="South Zone Exam Centre", location="Bengaluru South"
+    )
 
     created_questions = 0
     now = utc_now()
@@ -337,6 +403,7 @@ def seed_database(db: Session, seed_settings: SeedSettings) -> dict[str, int]:
         setter = setter_map[str(item["setter_key"])]
         topic = topic_map[str(item["topic"])]
         question = Question(
+            public_id=new_uuid(),
             setter_id=setter.id,
             topic_id=topic.id,
             difficulty=item["difficulty"],  # type: ignore[arg-type]
@@ -348,7 +415,7 @@ def seed_database(db: Session, seed_settings: SeedSettings) -> dict[str, int]:
             correct_option=str(item["correct_option"]),
             status=QuestionStatus.APPROVED,
             normalized_hash=norm_hash,
-            reviewed_by=admin.id,
+            reviewed_by=primary_admin.id,
             reviewed_at=now,
             rejection_reason=None,
             created_at=now,
@@ -358,20 +425,47 @@ def seed_database(db: Session, seed_settings: SeedSettings) -> dict[str, int]:
         created_questions += 1
 
     db.commit()
+
+    issued_shares: dict[str, str] = {}
+    ceremony_exists = db.scalar(select(MasterKeyConfig.id).limit(1)) is not None
+    if not ceremony_exists and len(admin_custodians) == 5:
+        issued_shares = initialize_master_key_ceremony(
+            db,
+            custodian_admins=admin_custodians,
+            actor=primary_admin,
+        )
+        if custodian_shares_output_path is not None:
+            custodian_shares_output_path.write_text(
+                json.dumps(issued_shares, indent=2),
+                encoding="utf-8",
+            )
+
     return {
         "topics": len(topic_map),
-        "users": 3,
+        "users": len(admin_custodians) + 2,
         "questions_created": created_questions,
         "total_seed_questions": len(SEED_QUESTIONS),
+        "ceremony_initialized": bool(issued_shares) or ceremony_exists,
+        "issued_shares": issued_shares,
     }
 
 
 def main() -> None:
     seed_settings = get_seed_settings()
     session_factory = get_session_factory()
+    shares_path = BACKEND_DIR.parent / ".custodian_shares.json"
     with session_factory() as db:
-        summary = seed_database(db, seed_settings)
-    print(f"Seed complete: {summary}")
+        summary = seed_database(
+            db,
+            seed_settings,
+            custodian_shares_output_path=shares_path,
+        )
+    print(
+        "Seed complete: "
+        f"topics={summary['topics']}, users={summary['users']}, "
+        f"questions_created={summary['questions_created']}, "
+        f"ceremony_initialized={summary['ceremony_initialized']}"
+    )
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
@@ -63,6 +63,7 @@ class SeedSettings:
     setter1_password: str
     setter2_username: str
     setter2_password: str
+    extra_admins: tuple[tuple[str, str], ...] = field(default_factory=tuple)
 
 
 @lru_cache(maxsize=1)
@@ -100,11 +101,22 @@ def get_settings() -> Settings:
 def get_seed_settings() -> SeedSettings:
     """Load and validate seed credentials. Fails fast if any password is missing."""
     _load_env_file()
+    admin_password = _require_env("SEED_ADMIN_PASSWORD", min_length=6)
+    setter1_password = _require_env("SEED_SETTER1_PASSWORD", min_length=6)
+    setter2_password = _require_env("SEED_SETTER2_PASSWORD", min_length=6)
+    extra_admins = tuple(
+        (
+            os.getenv(f"SEED_ADMIN{i}_USERNAME", f"admin{i}").strip() or f"admin{i}",
+            _require_env(f"SEED_ADMIN{i}_PASSWORD", min_length=6),
+        )
+        for i in range(2, 6)
+    )
     return SeedSettings(
         admin_username=os.getenv("SEED_ADMIN_USERNAME", "admin").strip() or "admin",
-        admin_password=_require_env("SEED_ADMIN_PASSWORD", min_length=6),
+        admin_password=admin_password,
         setter1_username=os.getenv("SEED_SETTER1_USERNAME", "setter1").strip() or "setter1",
-        setter1_password=_require_env("SEED_SETTER1_PASSWORD", min_length=6),
+        setter1_password=setter1_password,
         setter2_username=os.getenv("SEED_SETTER2_USERNAME", "setter2").strip() or "setter2",
-        setter2_password=_require_env("SEED_SETTER2_PASSWORD", min_length=6),
+        setter2_password=setter2_password,
+        extra_admins=extra_admins,
     )

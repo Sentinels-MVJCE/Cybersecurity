@@ -1,22 +1,7 @@
-# Security Module Stub (Reserved for Phases 5–8)
+# Security Module
 
-This directory is intentionally empty in **Phase 1**.
+Implements cryptographic custody, envelope encryption, and tamper-evident audit logging:
 
-## Planned Modules (Future Phases)
-
-- **Phase 5 — Envelope Encryption & Threshold Cryptography**:
-  - AES-256-GCM content encryption for examination papers and question payloads
-  - Envelope encryption wrapping Data Encryption Keys (DEKs)
-  - Shamir's Secret Sharing (3-of-5 threshold key split) for Master Key / KEK custody
-
-- **Phase 6 — Trustee Authorisation & Secure Distribution**:
-  - Multi-trustee quorum verification before key reconstruction
-  - Scheduled release gates and per-centre encrypted package distribution
-
-- **Phase 7 — Digital Watermarking & Leak Detection**:
-  - Invisible per-centre / per-copy watermarking embedded during distribution
-  - Leak attribution and forensic extraction utilities
-
-- **Phase 8 — Tamper-Evident Audit Logging & Monitoring**:
-  - Hash-chained, append-only audit log entries
-  - Integrity verification and anomaly detection hooks
+- `shamir.py`: Shamir's Secret Sharing over `GF(2^521 - 1)` supporting 3-of-5 key share splitting and Lagrange interpolation reconstruction.
+- `envelope.py`: AES-256-GCM payload encryption with per-paper Data Encryption Keys (DEKs) wrapped via X25519 ECDH + HKDF-SHA256, plus per-centre SHA-256 watermarks.
+- `audit.py`: Hash-chained append-only audit log recording key authorization, share submission, reconstruction, distribution, and administrative events.

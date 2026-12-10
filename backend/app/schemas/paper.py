@@ -25,7 +25,6 @@ class PaperQuestionItemOut(BaseModel):
 
 class PaperSummaryOut(BaseModel):
     id: int
-    created_by: int
     creator_username: str
     created_at: datetime
     random_seed: int
@@ -35,7 +34,6 @@ class PaperSummaryOut(BaseModel):
 
 class PaperDetailOut(BaseModel):
     id: int
-    created_by: int
     creator_username: str
     created_at: datetime
     random_seed: int

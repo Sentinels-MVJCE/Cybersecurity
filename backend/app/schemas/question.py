@@ -1,4 +1,4 @@
-"""Question bank validation and response schemas."""
+"""Question bank, topic management, and setter management schemas."""
 
 from __future__ import annotations
 
@@ -15,6 +15,10 @@ def _clean_text(value: str) -> str:
     return value.strip()
 
 
+def _collapse_spaces(value: str) -> str:
+    return " ".join(value.strip().split())
+
+
 def _option_key(value: str) -> str:
     return re.sub(r"\s+", " ", value.strip()).casefold()
 
@@ -24,13 +28,74 @@ class TopicOut(BaseModel):
 
     id: int
     name: str
+    is_active: bool
+
+
+class TopicAdminOut(BaseModel):
+    id: int
+    name: str
+    is_active: bool
+    question_count: int
+    created_by_username: str | None
+    created_at: datetime
+
+
+class TopicCreateRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+
+    @field_validator("name")
+    @classmethod
+    def validate_topic_name(cls, value: str) -> str:
+        cleaned = _collapse_spaces(value)
+        if len(cleaned) < 2:
+            raise ValueError("Topic name must be at least 2 non-whitespace characters")
+        if len(cleaned) > 100:
+            raise ValueError("Topic name must not exceed 100 characters")
+        return cleaned
+
+
+class TopicUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=100)
+    is_active: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_optional_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = _collapse_spaces(value)
+        if len(cleaned) < 2:
+            raise ValueError("Topic name must be at least 2 non-whitespace characters")
+        if len(cleaned) > 100:
+            raise ValueError("Topic name must not exceed 100 characters")
+        return cleaned
 
 
 class SetterSummaryOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
     username: str
+    is_active: bool
+    created_at: datetime
+
+
+class SetterCreateRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=64)
+    password: str = Field(min_length=8, max_length=256)
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{3,64}", cleaned):
+            raise ValueError(
+                "Username must be 3-64 characters using letters, digits, '.', '-', or '_'"
+            )
+        return cleaned
+
+
+class SetterStatusUpdateRequest(BaseModel):
+    is_active: bool
 
 
 class QuestionPayload(BaseModel):
@@ -92,11 +157,38 @@ class RejectQuestionRequest(BaseModel):
         return cleaned
 
 
+class SetterQuestionOut(BaseModel):
+    """Question view for Setters: strictly omits internal Question ID and Setter ID."""
+
+    public_id: str
+    topic_id: int
+    topic_name: str
+    difficulty: Difficulty
+    text: str
+    option_a: str
+    option_b: str
+    option_c: str
+    option_d: str
+    correct_option: str
+    status: QuestionStatus
+    rejection_reason: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class PaginatedSetterQuestionsOut(BaseModel):
+    items: list[SetterQuestionOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
 class QuestionOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    """Admin view of a question (omits internal user DB IDs)."""
 
     id: int
-    setter_id: int
+    public_id: str
     setter_username: str
     topic_id: int
     topic_name: str
@@ -109,7 +201,6 @@ class QuestionOut(BaseModel):
     correct_option: str
     status: QuestionStatus
     normalized_hash: str
-    reviewed_by: int | None
     reviewer_username: str | None
     reviewed_at: datetime | None
     rejection_reason: str | None

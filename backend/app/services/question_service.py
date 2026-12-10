@@ -1,4 +1,4 @@
-"""Question bank lifecycle, validation, and duplicate detection service."""
+"""Question bank lifecycle, topic creation/management, validation, and duplicate detection."""
 
 from __future__ import annotations
 
@@ -13,15 +13,23 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.models import Question, QuestionStatus, Topic, User, UserRole
-from app.models.entities import utc_now
+from app.models.entities import new_uuid, utc_now
 from app.schemas.question import QuestionCreate, QuestionUpdate
+from app.security.audit import record_audit_event
 from app.services.exceptions import (
     DuplicateQuestionError,
+    DuplicateResourceError,
     FieldValidationError,
     ForbiddenError,
     InvalidStateError,
     NotFoundError,
 )
+
+
+def normalize_topic_name(value: str) -> tuple[str, str]:
+    """Return (collapsed_display_name, casefolded_normalized_name)."""
+    cleaned = " ".join(value.strip().split())
+    return cleaned, cleaned.casefold()
 
 
 def normalize_text_for_hash(value: str) -> str:
@@ -63,6 +71,145 @@ class PaginatedQuestionsResult:
     total_pages: int
 
 
+@dataclass(frozen=True)
+class TopicAdminSummary:
+    id: int
+    name: str
+    is_active: bool
+    question_count: int
+    created_by_username: str | None
+    created_at: object
+
+
+def list_active_topics(db: Session) -> list[Topic]:
+    """List active topics ordered alphabetically for question authoring."""
+    return list(
+        db.scalars(
+            select(Topic)
+            .where(Topic.is_active.is_(True))
+            .order_by(Topic.name.asc())
+        ).all()
+    )
+
+
+def list_all_topics_for_admin(db: Session) -> list[TopicAdminSummary]:
+    """List all topics (active and inactive) with question counts."""
+    counts_rows = db.execute(
+        select(Question.topic_id, func.count(Question.id)).group_by(Question.topic_id)
+    ).all()
+    count_map = {int(tid): int(cnt) for tid, cnt in counts_rows}
+    topics = list(
+        db.scalars(
+            select(Topic)
+            .options(joinedload(Topic.creator))
+            .order_by(Topic.name.asc())
+        )
+        .unique()
+        .all()
+    )
+    return [
+        TopicAdminSummary(
+            id=t.id,
+            name=t.name,
+            is_active=t.is_active,
+            question_count=count_map.get(t.id, 0),
+            created_by_username=t.creator.username if t.creator else None,
+            created_at=t.created_at,
+        )
+        for t in topics
+    ]
+
+
+def create_topic(db: Session, *, name: str, actor: User) -> Topic:
+    """Create a new case-insensitively unique examination topic."""
+    cleaned, normalized = normalize_topic_name(name)
+    if len(cleaned) < 2 or len(cleaned) > 100:
+        raise FieldValidationError(
+            "name", "Topic name must be between 2 and 100 characters"
+        )
+
+    existing = db.scalar(select(Topic).where(Topic.normalized_name == normalized))
+    if existing is not None:
+        raise DuplicateResourceError(f"Topic '{existing.name}' already exists")
+
+    topic = Topic(
+        name=cleaned,
+        normalized_name=normalized,
+        is_active=True,
+        created_by=actor.id,
+        created_at=utc_now(),
+    )
+    db.add(topic)
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise DuplicateResourceError("Topic already exists") from exc
+
+    record_audit_event(
+        db,
+        event_type="TOPIC_CREATED",
+        actor_user_id=actor.id,
+        actor_username=actor.username,
+        target_type="TOPIC",
+        target_ref=topic.name,
+        details={"role": actor.role.value},
+    )
+    db.commit()
+    db.refresh(topic)
+    return topic
+
+
+def update_topic(
+    db: Session,
+    *,
+    topic_id: int,
+    actor: User,
+    name: str | None = None,
+    is_active: bool | None = None,
+) -> Topic:
+    """Admin-only update of topic name or active status while preserving existing question links."""
+    if actor.role != UserRole.ADMIN:
+        raise ForbiddenError("Only administrators can modify topics")
+
+    topic = db.get(Topic, topic_id)
+    if topic is None:
+        raise NotFoundError("Topic not found")
+
+    if name is not None:
+        cleaned, normalized = normalize_topic_name(name)
+        if len(cleaned) < 2 or len(cleaned) > 100:
+            raise FieldValidationError(
+                "name", "Topic name must be between 2 and 100 characters"
+            )
+        conflict = db.scalar(
+            select(Topic.id).where(
+                Topic.normalized_name == normalized,
+                Topic.id != topic_id,
+            )
+        )
+        if conflict is not None:
+            raise DuplicateResourceError("Another topic with this name already exists")
+        topic.name = cleaned
+        topic.normalized_name = normalized
+
+    if is_active is not None:
+        topic.is_active = is_active
+
+    record_audit_event(
+        db,
+        event_type="TOPIC_UPDATED",
+        actor_user_id=actor.id,
+        actor_username=actor.username,
+        target_type="TOPIC",
+        target_ref=topic.name,
+        details={"is_active": topic.is_active},
+    )
+    db.commit()
+    db.refresh(topic)
+    return topic
+
+
 def _question_query_with_relations():
     return (
         select(Question)
@@ -75,19 +222,21 @@ def _question_query_with_relations():
     )
 
 
-def _ensure_topic_exists(db: Session, topic_id: int) -> Topic:
+def _ensure_active_topic(db: Session, topic_id: int) -> Topic:
     topic = db.get(Topic, topic_id)
     if topic is None:
-        raise FieldValidationError("topic_id", f"Topic with id {topic_id} does not exist")
+        raise FieldValidationError("topic_id", "Selected topic does not exist")
+    if not topic.is_active:
+        raise FieldValidationError("topic_id", "Selected topic is inactive")
     return topic
 
 
 def create_question(db: Session, setter: User, payload: QuestionCreate) -> Question:
-    """Create a new PENDING question authored by the given setter."""
+    """Create a new PENDING question associated strictly with the authenticated setter."""
     if setter.role != UserRole.SETTER:
         raise ForbiddenError("Only setters can submit questions")
 
-    _ensure_topic_exists(db, payload.topic_id)
+    topic = _ensure_active_topic(db, payload.topic_id)
     norm_hash = compute_question_normalized_hash(
         text=payload.text,
         option_a=payload.option_a,
@@ -102,8 +251,9 @@ def create_question(db: Session, setter: User, payload: QuestionCreate) -> Quest
 
     now = utc_now()
     question = Question(
+        public_id=new_uuid(),
         setter_id=setter.id,
-        topic_id=payload.topic_id,
+        topic_id=topic.id,
         difficulty=payload.difficulty,
         text=payload.text,
         option_a=payload.option_a,
@@ -121,21 +271,46 @@ def create_question(db: Session, setter: User, payload: QuestionCreate) -> Quest
     )
     db.add(question)
     try:
-        db.commit()
+        db.flush()
     except IntegrityError as exc:
         db.rollback()
         raise DuplicateQuestionError(
             "A duplicate question already exists in the question bank"
         ) from exc
 
+    record_audit_event(
+        db,
+        event_type="QUESTION_SUBMITTED",
+        actor_user_id=setter.id,
+        actor_username=setter.username,
+        target_type="QUESTION",
+        target_ref=question.public_id,
+        details={"topic": topic.name, "difficulty": payload.difficulty.value},
+    )
+    db.commit()
+
     return db.scalar(_question_query_with_relations().where(Question.id == question.id))  # type: ignore[return-value]
 
 
 def get_question_for_user(db: Session, question_id: int, user: User) -> Question:
-    """Retrieve question details; setters can only view their own questions."""
+    """Retrieve question details by numeric ID (Admin only)."""
+    if user.role != UserRole.ADMIN:
+        raise ForbiddenError("Insufficient permissions")
     question = db.scalar(_question_query_with_relations().where(Question.id == question_id))
     if question is None:
-        raise NotFoundError(f"Question {question_id} not found")
+        raise NotFoundError("Question not found")
+    return question
+
+
+def get_question_by_public_id_for_user(
+    db: Session, public_id: str, user: User
+) -> Question:
+    """Retrieve question details by opaque public_id; setters can only view their own."""
+    question = db.scalar(
+        _question_query_with_relations().where(Question.public_id == public_id)
+    )
+    if question is None:
+        raise NotFoundError("Question not found")
     if user.role == UserRole.SETTER and question.setter_id != user.id:
         raise ForbiddenError("You are not authorized to view another setter's question")
     return question
@@ -170,23 +345,31 @@ def list_setter_questions(
     )
 
 
-def update_setter_question(
+def update_setter_question_by_public_id(
     db: Session,
     *,
-    question_id: int,
+    public_id: str,
     setter: User,
     payload: QuestionUpdate,
 ) -> Question:
     """Allow a setter to edit their own PENDING or REJECTED question, returning it to PENDING."""
-    question = db.scalar(_question_query_with_relations().where(Question.id == question_id))
+    question = db.scalar(
+        _question_query_with_relations().where(Question.public_id == public_id)
+    )
     if question is None:
-        raise NotFoundError(f"Question {question_id} not found")
+        raise NotFoundError("Question not found")
     if question.setter_id != setter.id:
         raise ForbiddenError("You are not authorized to modify another setter's question")
     if question.status == QuestionStatus.APPROVED:
         raise InvalidStateError("Approved questions are immutable and cannot be edited")
 
-    _ensure_topic_exists(db, payload.topic_id)
+    if payload.topic_id != question.topic_id:
+        _ensure_active_topic(db, payload.topic_id)
+    else:
+        topic = db.get(Topic, payload.topic_id)
+        if topic is None:
+            raise FieldValidationError("topic_id", "Selected topic does not exist")
+
     norm_hash = compute_question_normalized_hash(
         text=payload.text,
         option_a=payload.option_a,
@@ -198,7 +381,7 @@ def update_setter_question(
     duplicate_id = db.scalar(
         select(Question.id).where(
             Question.normalized_hash == norm_hash,
-            Question.id != question_id,
+            Question.id != question.id,
         )
     )
     if duplicate_id is not None:
@@ -220,21 +403,32 @@ def update_setter_question(
     question.updated_at = utc_now()
 
     try:
-        db.commit()
+        db.flush()
     except IntegrityError as exc:
         db.rollback()
         raise DuplicateQuestionError(
             "A duplicate question already exists in the question bank"
         ) from exc
 
-    return db.scalar(_question_query_with_relations().where(Question.id == question_id))  # type: ignore[return-value]
+    record_audit_event(
+        db,
+        event_type="QUESTION_UPDATED",
+        actor_user_id=setter.id,
+        actor_username=setter.username,
+        target_type="QUESTION",
+        target_ref=question.public_id,
+        details={"status": QuestionStatus.PENDING.value},
+    )
+    db.commit()
+
+    return db.scalar(_question_query_with_relations().where(Question.id == question.id))  # type: ignore[return-value]
 
 
 def list_admin_questions(
     db: Session,
     *,
     topic_id: int | None = None,
-    setter_id: int | None = None,
+    setter_username: str | None = None,
     status: QuestionStatus | None = None,
     page: int = 1,
     page_size: int = 20,
@@ -243,7 +437,14 @@ def list_admin_questions(
     conditions = []
     if topic_id is not None:
         conditions.append(Question.topic_id == topic_id)
-    if setter_id is not None:
+    if setter_username is not None and setter_username.strip():
+        setter_id = db.scalar(
+            select(User.id).where(User.username == setter_username.strip())
+        )
+        if setter_id is None:
+            return PaginatedQuestionsResult(
+                items=[], total=0, page=page, page_size=page_size, total_pages=1
+            )
         conditions.append(Question.setter_id == setter_id)
     if status is not None:
         conditions.append(Question.status == status)
@@ -279,7 +480,7 @@ def approve_question(db: Session, *, question_id: int, admin: User) -> Question:
 
     question = db.scalar(_question_query_with_relations().where(Question.id == question_id))
     if question is None:
-        raise NotFoundError(f"Question {question_id} not found")
+        raise NotFoundError("Question not found")
     if question.setter_id == admin.id:
         raise ForbiddenError("Administrators cannot approve questions they authored")
     if question.status == QuestionStatus.APPROVED:
@@ -292,6 +493,16 @@ def approve_question(db: Session, *, question_id: int, admin: User) -> Question:
     question.reviewed_at = utc_now()
     question.rejection_reason = None
     question.updated_at = utc_now()
+
+    record_audit_event(
+        db,
+        event_type="QUESTION_APPROVED",
+        actor_user_id=admin.id,
+        actor_username=admin.username,
+        target_type="QUESTION",
+        target_ref=str(question.id),
+        details={"setter": question.setter.username},
+    )
     db.commit()
     return db.scalar(_question_query_with_relations().where(Question.id == question_id))  # type: ignore[return-value]
 
@@ -316,7 +527,7 @@ def reject_question(
 
     question = db.scalar(_question_query_with_relations().where(Question.id == question_id))
     if question is None:
-        raise NotFoundError(f"Question {question_id} not found")
+        raise NotFoundError("Question not found")
     if question.setter_id == admin.id:
         raise ForbiddenError("Administrators cannot review questions they authored")
     if question.status == QuestionStatus.APPROVED:
@@ -329,5 +540,15 @@ def reject_question(
     question.reviewed_at = utc_now()
     question.rejection_reason = cleaned_reason
     question.updated_at = utc_now()
+
+    record_audit_event(
+        db,
+        event_type="QUESTION_REJECTED",
+        actor_user_id=admin.id,
+        actor_username=admin.username,
+        target_type="QUESTION",
+        target_ref=str(question.id),
+        details={"setter": question.setter.username, "reason": cleaned_reason},
+    )
     db.commit()
     return db.scalar(_question_query_with_relations().where(Question.id == question_id))  # type: ignore[return-value]

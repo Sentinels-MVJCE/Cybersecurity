@@ -1,8 +1,17 @@
 """SQLAlchemy ORM models and enums."""
 
 from app.models.entities import (
+    AuditLog,
     Difficulty,
+    DistributionStatus,
+    ExamCentre,
+    KeyCustodian,
+    KeyReleaseContribution,
+    KeyReleaseSession,
+    KeySessionStatus,
+    MasterKeyConfig,
     Paper,
+    PaperDistribution,
     PaperQuestion,
     Question,
     QuestionStatus,
@@ -12,8 +21,17 @@ from app.models.entities import (
 )
 
 __all__ = [
+    "AuditLog",
     "Difficulty",
+    "DistributionStatus",
+    "ExamCentre",
+    "KeyCustodian",
+    "KeyReleaseContribution",
+    "KeyReleaseSession",
+    "KeySessionStatus",
+    "MasterKeyConfig",
     "Paper",
+    "PaperDistribution",
     "PaperQuestion",
     "Question",
     "QuestionStatus",

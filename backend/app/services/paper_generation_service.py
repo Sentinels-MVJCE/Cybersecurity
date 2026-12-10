@@ -1,4 +1,4 @@
-"""Pure examination paper generation service (FastAPI-independent)."""
+"""Pure examination paper generation service (framework-independent)."""
 
 from __future__ import annotations
 
@@ -9,8 +9,9 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
-from app.models import Paper, PaperQuestion, Question, QuestionStatus, Topic
+from app.models import Paper, PaperQuestion, Question, QuestionStatus, Topic, User
 from app.models.entities import utc_now
+from app.security.audit import record_audit_event
 from app.services.exceptions import (
     InsufficientQuestionPoolError,
     InvalidGenerationConfigError,
@@ -57,29 +58,36 @@ def generate_paper(
         if len(topics) != len(set(cfg.topic_ids)):
             raise InvalidGenerationConfigError("One or more configured topic IDs do not exist")
     else:
-        topics = list(db.scalars(select(Topic).order_by(Topic.id.asc())).all())
+        topics = list(
+            db.scalars(
+                select(Topic)
+                .where(Topic.is_active.is_(True))
+                .order_by(Topic.id.asc())
+            ).all()
+        )
 
     if not topics:
-        raise InsufficientQuestionPoolError("No topics exist in the question bank")
+        raise InsufficientQuestionPoolError("No active topics exist in the question bank")
 
-    expected_total = len(topics) * cfg.per_topic_quota
-    if expected_total < cfg.total_questions:
+    if len(topics) * cfg.per_topic_quota < cfg.total_questions:
         raise InsufficientQuestionPoolError(
             f"Not enough topics ({len(topics)}) with quota {cfg.per_topic_quota} "
             f"to reach {cfg.total_questions} questions"
         )
-    if expected_total != cfg.total_questions:
-        raise InvalidGenerationConfigError(
-            f"Topic count ({len(topics)}) * per_topic_quota ({cfg.per_topic_quota}) "
-            f"must equal total_questions ({cfg.total_questions})"
-        )
 
+    # If more than 2 topics exist (because setters can create new topics!), pick eligible topics
+    # that actually have >= per_topic_quota APPROVED questions, or require exact count if total fits.
     effective_seed = seed if seed is not None else secrets.randbelow(2_147_483_647)
     rng = random.Random(effective_seed)
 
-    selected_ids: list[int] = []
-    setter_counts: dict[int, int] = {}
+    topics_needed = cfg.total_questions // cfg.per_topic_quota
+    if cfg.total_questions % cfg.per_topic_quota != 0:
+        raise InvalidGenerationConfigError(
+            "total_questions must be divisible by per_topic_quota"
+        )
 
+    eligible_by_topic: list[tuple[Topic, list[tuple[int, int]]]] = []
+    insufficient_details: list[str] = []
     for topic in topics:
         rows = db.execute(
             select(Question.id, Question.setter_id)
@@ -89,18 +97,36 @@ def generate_paper(
             )
             .order_by(Question.id.asc())
         ).all()
+        if len(rows) >= cfg.per_topic_quota:
+            eligible_by_topic.append((topic, [(r.id, r.setter_id) for r in rows]))
+        else:
+            insufficient_details.append(
+                f"{topic.name} ({len(rows)}/{cfg.per_topic_quota})"
+            )
 
+    if len(eligible_by_topic) < topics_needed:
+        raise InsufficientQuestionPoolError(
+            f"Insufficient {cfg.required_status.value} questions: need {topics_needed} topics "
+            f"with at least {cfg.per_topic_quota} approved questions each. "
+            f"Shortfalls: {', '.join(insufficient_details)}"
+        )
+
+    chosen_topics = (
+        eligible_by_topic
+        if len(eligible_by_topic) == topics_needed
+        else rng.sample(eligible_by_topic, topics_needed)
+    )
+
+    selected_ids: list[int] = []
+    setter_counts: dict[int, int] = {}
+
+    for topic, rows in chosen_topics:
         if cfg.max_per_setter is None:
-            eligible_ids = [row.id for row in rows]
-            if len(eligible_ids) < cfg.per_topic_quota:
-                raise InsufficientQuestionPoolError(
-                    f"Insufficient {cfg.required_status.value} questions for topic "
-                    f"'{topic.name}': need {cfg.per_topic_quota}, found {len(eligible_ids)}"
-                )
+            eligible_ids = [qid for qid, _sid in rows]
             chosen = rng.sample(eligible_ids, cfg.per_topic_quota)
             selected_ids.extend(chosen)
         else:
-            candidates = [(row.id, row.setter_id) for row in rows]
+            candidates = list(rows)
             rng.shuffle(candidates)
             chosen_for_topic: list[int] = []
             for qid, sid in candidates:
@@ -139,6 +165,17 @@ def generate_paper(
     )
     paper.manifest_json = fp.manifest_json
     paper.fingerprint_sha256 = fp.fingerprint_sha256
+
+    creator = db.get(User, created_by_user_id)
+    record_audit_event(
+        db,
+        event_type="PAPER_GENERATED",
+        actor_user_id=created_by_user_id,
+        actor_username=creator.username if creator else "system",
+        target_type="PAPER",
+        target_ref=str(paper.id),
+        details={"seed": effective_seed, "question_count": len(selected_ids)},
+    )
 
     db.commit()
     return get_paper_detail(db, paper.id)
