@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.serializers import handle_service_error, to_setter_question_out
 from app.core.db import get_db
-from app.core.permissions import require_setter
+from app.core.permissions import SessionContext, get_session_context, require_setter
 from app.models import User
 from app.schemas.question import (
     PaginatedSetterQuestionsOut,
@@ -25,10 +25,24 @@ router = APIRouter(prefix="/api/questions", tags=["questions"])
 def submit_question(
     payload: QuestionCreate,
     current_user: User = Depends(require_setter),
+    ctx: SessionContext = Depends(get_session_context),
+    x_admin_edit_token: str | None = Header(default=None, alias="X-Admin-Edit-Token"),
     db: Session = Depends(get_db),
 ) -> SetterQuestionOut:
+    if x_admin_edit_token is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Setter endpoints never accept an admin edit token",
+        )
     try:
-        question = question_service.create_question(db, current_user, payload)
+        question = question_service.create_question(
+            db,
+            current_user,
+            payload,
+            session_id=ctx.session_id,
+            source_ip=ctx.source_ip,
+            device_fingerprint=ctx.device_fingerprint,
+        )
         return to_setter_question_out(question)
     except ServiceError as exc:
         raise handle_service_error(exc) from exc
@@ -76,14 +90,24 @@ def update_question(
     public_id: str,
     payload: QuestionUpdate,
     current_user: User = Depends(require_setter),
+    ctx: SessionContext = Depends(get_session_context),
+    x_admin_edit_token: str | None = Header(default=None, alias="X-Admin-Edit-Token"),
     db: Session = Depends(get_db),
 ) -> SetterQuestionOut:
+    if x_admin_edit_token is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Setter endpoints never accept an admin edit token",
+        )
     try:
         question = question_service.update_setter_question_by_public_id(
             db,
             public_id=public_id,
             setter=current_user,
             payload=payload,
+            session_id=ctx.session_id,
+            source_ip=ctx.source_ip,
+            device_fingerprint=ctx.device_fingerprint,
         )
         return to_setter_question_out(question)
     except ServiceError as exc:

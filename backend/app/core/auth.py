@@ -25,6 +25,7 @@ class TokenPayload:
     username: str
     role: str
     exp: datetime
+    session_id: str | None = None
 
 
 def hash_password(plain_password: str) -> str:
@@ -48,18 +49,21 @@ def create_access_token(
     username: str,
     role: str,
     settings: Settings,
+    session_id: str | None = None,
     expires_delta: timedelta | None = None,
 ) -> str:
     """Create a signed JWT access token with a 30-minute default expiry."""
     now = datetime.now(timezone.utc)
     expire = now + (expires_delta or timedelta(minutes=settings.jwt_expire_minutes))
-    payload = {
+    payload: dict[str, object] = {
         "sub": str(user_id),
         "username": username,
         "role": role,
         "iat": int(now.timestamp()),
         "exp": int(expire.timestamp()),
     }
+    if session_id:
+        payload["sid"] = session_id
     return jwt.encode(
         payload,
         settings.jwt_secret_key,
@@ -80,11 +84,13 @@ def decode_access_token(token: str, settings: Settings) -> TokenPayload:
         )
         user_id = int(raw["sub"])
         exp = datetime.fromtimestamp(int(raw["exp"]), tz=timezone.utc)
+        raw_sid = raw.get("sid")
         return TokenPayload(
             user_id=user_id,
             username=str(raw["username"]),
             role=str(raw["role"]),
             exp=exp,
+            session_id=str(raw_sid) if raw_sid else None,
         )
     except (PyJWTInvalidTokenError, KeyError, TypeError, ValueError) as exc:
         raise TokenError("Invalid or expired token") from exc

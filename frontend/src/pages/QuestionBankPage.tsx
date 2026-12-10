@@ -169,6 +169,8 @@ export function QuestionBankPage() {
             </li>
           </ul>
           <p>
+            <strong>Author:</strong> {selected.author_username ?? selected.setter_username} (
+            <span className="badge badge-neutral">{selected.created_via ?? "SETTER"}</span>) |{" "}
             <strong>Setter:</strong> {selected.setter_username} |{" "}
             <strong>Status:</strong> <StatusBadge status={selected.status} />
             {selected.reviewer_username && (
@@ -178,6 +180,13 @@ export function QuestionBankPage() {
               </>
             )}
           </p>
+          {selected.acting_session_id && (
+            <p className="mono" style={{ fontSize: "0.85rem" }}>
+              <strong>Session:</strong> {selected.acting_session_id} |{" "}
+              <strong>IP:</strong> {selected.source_ip ?? "—"} |{" "}
+              <strong>Device Hint:</strong> {selected.device_fingerprint ?? "—"}
+            </p>
+          )}
           <p className="mono">
             <strong>Normalized SHA-256:</strong> {selected.normalized_hash}
           </p>
@@ -312,7 +321,7 @@ export function QuestionBankPage() {
                 <thead>
                   <tr>
                     <th>ID</th>
-                    <th>Setter</th>
+                    <th>Author / Via</th>
                     <th>Topic</th>
                     <th>Difficulty</th>
                     <th>Question</th>
@@ -324,7 +333,10 @@ export function QuestionBankPage() {
                   {data.items.map((q) => (
                     <tr key={q.id}>
                       <td className="mono">#{q.id}</td>
-                      <td>{q.setter_username}</td>
+                      <td>
+                        <div>{q.author_username ?? q.setter_username}</div>
+                        <span className="badge badge-neutral">{q.created_via ?? "SETTER"}</span>
+                      </td>
                       <td>{q.topic_name}</td>
                       <td>
                         <span className="badge badge-neutral">{q.difficulty}</span>

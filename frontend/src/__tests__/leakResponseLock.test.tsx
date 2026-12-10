@@ -219,6 +219,19 @@ describe("Leak-Response Lock UI", () => {
               ]
         );
       }
+      if (url === "/api/admin/security-alerts") {
+        return jsonResponse([]);
+      }
+      if (url === "/api/admin/stepup/issue" && init?.method === "POST") {
+        return jsonResponse({
+          edit_token: "stepup-tok-adm-1",
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+          ttl_seconds: 600,
+          scope_type: "PAPER",
+          paper_public_id: "paper_pub_1",
+          session_id: "sess-1",
+        });
+      }
       if (
         url === "/api/admin/leak-reports/leak-rep-adm-1/unlock-with-replacement" &&
         init?.method === "POST"
@@ -253,6 +266,11 @@ describe("Leak-Response Lock UI", () => {
       "Approved replacement inserted"
     );
     await user.click(screen.getByRole("button", { name: "Approve Unlock with Replacement" }));
+
+    // Admin step-up modal opens before unlock API proceeds
+    await user.type(screen.getByLabelText("Admin Password"), "test-admin-password");
+    await user.type(screen.getByLabelText("6-Digit TOTP Code"), "123456");
+    await user.click(screen.getByRole("button", { name: "Verify & Issue Edit Token" }));
 
     await waitFor(() => {
       expect(screen.getByText(/Fresh Phase 3C release is required/)).toBeInTheDocument();

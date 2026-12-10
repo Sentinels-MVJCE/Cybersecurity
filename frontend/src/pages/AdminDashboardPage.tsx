@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import {
   ApiError,
   fetchAdminQuestions,
+  fetchAdminSecurityAlerts,
   fetchAuditLogs,
   fetchKeyCustodianRoster,
   fetchKeyReleaseSessions,
@@ -13,6 +14,7 @@ import {
   unlockLeakWithReplacement,
 } from "../api/client";
 import type {
+  AdminSecurityAlert,
   AuditLogEntry,
   KeyCustodianRoster,
   KeyReleaseSession,
@@ -20,7 +22,9 @@ import type {
   PaperBatchSummary,
   PaperSummary,
   Question,
+  StepupIssueResponse,
 } from "../api/types";
+import { AdminStepupModal, EditTokenCountdown } from "../components/AdminStepupModal";
 import { StatusBadge } from "../components/StatusBadge";
 
 interface DashboardMetrics {
@@ -41,6 +45,12 @@ export function AdminDashboardPage() {
   const [auditEvents, setAuditEvents] = useState<AuditLogEntry[]>([]);
   const [chainValid, setChainValid] = useState<boolean>(true);
   const [leakReports, setLeakReports] = useState<LeakReportInfo[]>([]);
+  const [securityAlerts, setSecurityAlerts] = useState<AdminSecurityAlert[]>([]);
+  const [stepupTokensByPaper, setStepupTokensByPaper] = useState<Record<string, StepupIssueResponse>>({});
+  const [pendingUnlockAction, setPendingUnlockAction] = useState<{
+    kind: "replacement" | "false_alarm";
+    report: LeakReportInfo;
+  } | null>(null);
   const [replacementByReport, setReplacementByReport] = useState<Record<string, string>>({});
   const [reasonByReport, setReasonByReport] = useState<Record<string, string>>({});
   const [unlockFeedback, setUnlockFeedback] = useState<string | null>(null);
@@ -66,6 +76,7 @@ export function AdminDashboardPage() {
           keySessions,
           logs,
           activeLocks,
+          secAlerts,
         ] = await Promise.all([
           fetchAdminQuestions({ page: 1, pageSize: 1 }),
           fetchAdminQuestions({ status: "PENDING", page: 1, pageSize: 5 }),
@@ -77,6 +88,7 @@ export function AdminDashboardPage() {
           fetchKeyReleaseSessions(),
           fetchAuditLogs(1, 5),
           fetchLeakReports("ACTIVE_LOCK").catch(() => []),
+          fetchAdminSecurityAlerts().catch(() => []),
         ]);
         if (!active) return;
         setMetrics({
@@ -94,6 +106,7 @@ export function AdminDashboardPage() {
         setAuditEvents(logs.items);
         setChainValid(logs.chain_valid);
         setLeakReports(activeLocks);
+        setSecurityAlerts(secAlerts);
       } catch (err) {
         if (active) {
           setError(err instanceof ApiError ? err.message : "Failed to load dashboard");
@@ -109,8 +122,57 @@ export function AdminDashboardPage() {
   }, []);
 
   async function refreshActiveLocks() {
-    const activeLocks = await fetchLeakReports("ACTIVE_LOCK").catch(() => []);
+    const [activeLocks, secAlerts] = await Promise.all([
+      fetchLeakReports("ACTIVE_LOCK").catch(() => []),
+      fetchAdminSecurityAlerts().catch(() => []),
+    ]);
     setLeakReports(activeLocks);
+    setSecurityAlerts(secAlerts);
+  }
+
+  function getActiveTokenForPaper(paperPub: string | null): StepupIssueResponse | null {
+    if (!paperPub) return null;
+    const tok = stepupTokensByPaper[paperPub];
+    if (!tok) return null;
+    if (new Date(tok.expires_at).getTime() <= Date.now()) return null;
+    return tok;
+  }
+
+  async function executeReplacementUnlock(report: LeakReportInfo, editToken: string) {
+    const replacementId = (replacementByReport[report.public_id] ?? "").trim();
+    const reason = (reasonByReport[report.public_id] ?? "").trim();
+    setSubmittingReportId(report.public_id);
+    setUnlockError(null);
+    setUnlockFeedback(null);
+    try {
+      const res = await unlockLeakWithReplacement(report.public_id, replacementId, reason, editToken);
+      setUnlockFeedback(
+        `Unlocked with replacement. Regenerated ${res.regenerated_paper_public_ids.length} paper(s) and repackaged ${res.repackaged_package_public_ids.length} package(s). Fresh Phase 3C release is required.`
+      );
+      await refreshActiveLocks();
+    } catch (err) {
+      setUnlockError(err instanceof ApiError ? err.message : "Replacement unlock failed");
+    } finally {
+      setSubmittingReportId(null);
+    }
+  }
+
+  async function executeFalseAlarmUnlock(report: LeakReportInfo, editToken: string) {
+    const reason = (reasonByReport[report.public_id] ?? "").trim();
+    setSubmittingReportId(report.public_id);
+    setUnlockError(null);
+    setUnlockFeedback(null);
+    try {
+      const res = await unlockLeakFalseAlarm(report.public_id, reason, editToken);
+      setUnlockFeedback(
+        `Unlocked as false alarm (${res.resolution_reason}). Fresh Phase 3C release is required before resuming delivery.`
+      );
+      await refreshActiveLocks();
+    } catch (err) {
+      setUnlockError(err instanceof ApiError ? err.message : "False-alarm unlock failed");
+    } finally {
+      setSubmittingReportId(null);
+    }
   }
 
   async function handleReplacementUnlock(report: LeakReportInfo) {
@@ -124,19 +186,11 @@ export function AdminDashboardPage() {
       setUnlockError("Provide a written unlock reason (at least 5 characters).");
       return;
     }
-    setSubmittingReportId(report.public_id);
-    setUnlockError(null);
-    setUnlockFeedback(null);
-    try {
-      const res = await unlockLeakWithReplacement(report.public_id, replacementId, reason);
-      setUnlockFeedback(
-        `Unlocked with replacement. Regenerated ${res.regenerated_paper_public_ids.length} paper(s) and repackaged ${res.repackaged_package_public_ids.length} package(s). Fresh Phase 3C release is required.`
-      );
-      await refreshActiveLocks();
-    } catch (err) {
-      setUnlockError(err instanceof ApiError ? err.message : "Replacement unlock failed");
-    } finally {
-      setSubmittingReportId(null);
+    const existing = getActiveTokenForPaper(report.paper_public_id);
+    if (existing) {
+      await executeReplacementUnlock(report, existing.edit_token);
+    } else {
+      setPendingUnlockAction({ kind: "replacement", report });
     }
   }
 
@@ -146,19 +200,11 @@ export function AdminDashboardPage() {
       setUnlockError("Provide a written false-alarm reason (at least 5 characters).");
       return;
     }
-    setSubmittingReportId(report.public_id);
-    setUnlockError(null);
-    setUnlockFeedback(null);
-    try {
-      const res = await unlockLeakFalseAlarm(report.public_id, reason);
-      setUnlockFeedback(
-        `Unlocked as false alarm (${res.resolution_reason}). Fresh Phase 3C release is required before resuming delivery.`
-      );
-      await refreshActiveLocks();
-    } catch (err) {
-      setUnlockError(err instanceof ApiError ? err.message : "False-alarm unlock failed");
-    } finally {
-      setSubmittingReportId(null);
+    const existing = getActiveTokenForPaper(report.paper_public_id);
+    if (existing) {
+      await executeFalseAlarmUnlock(report, existing.edit_token);
+    } else {
+      setPendingUnlockAction({ kind: "false_alarm", report });
     }
   }
 
@@ -202,6 +248,77 @@ export function AdminDashboardPage() {
         </div>
       )}
 
+      {pendingUnlockAction && (
+        <AdminStepupModal
+          open={true}
+          title={
+            pendingUnlockAction.kind === "replacement"
+              ? "Admin Step-Up Required to Approve Unlock"
+              : "Admin Step-Up Required for False-Alarm Unlock"
+          }
+          paperRef={pendingUnlockAction.report.paper_public_id ?? undefined}
+          onClose={() => setPendingUnlockAction(null)}
+          onSuccess={(issued) => {
+            const action = pendingUnlockAction;
+            setPendingUnlockAction(null);
+            if (action.report.paper_public_id) {
+              setStepupTokensByPaper((prev) => ({
+                ...prev,
+                [action.report.paper_public_id as string]: issued,
+              }));
+            }
+            if (action.kind === "replacement") {
+              void executeReplacementUnlock(action.report, issued.edit_token);
+            } else {
+              void executeFalseAlarmUnlock(action.report, issued.edit_token);
+            }
+          }}
+        />
+      )}
+
+      {securityAlerts.length > 0 && (
+        <div className="panel security-zone" role="region" aria-label="Step-Up and Suspicious Edit Alerts">
+          <div className="panel-header">
+            <div>
+              <h3 className="panel-title">
+                Security Alerts: Step-Up &amp; Anomaly Flags ({securityAlerts.length})
+              </h3>
+              <p className="page-subtitle">
+                STEPUP_FAILED and SUSPICIOUS_EDIT indicators require investigation and are not conclusive proof of compromise.
+              </p>
+            </div>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Event</th>
+                  <th>Reason Code</th>
+                  <th>User</th>
+                  <th>Session ID</th>
+                  <th>Source IP</th>
+                  <th>Time</th>
+                </tr>
+              </thead>
+              <tbody>
+                {securityAlerts.slice(0, 10).map((al, idx) => (
+                  <tr key={`${al.event_type}-${al.created_at}-${idx}`}>
+                    <td>
+                      <span className="badge badge-rejected">{al.event_type}</span>
+                    </td>
+                    <td className="mono">{al.reason_code}</td>
+                    <td>{al.actor_username}</td>
+                    <td className="mono">{al.session_id ?? "—"}</td>
+                    <td className="mono">{al.source_ip ?? "—"}</td>
+                    <td>{new Date(al.created_at).toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {leakReports.length > 0 && (
         <div className="panel security-zone" role="region" aria-label="Active Leak-Response Locks">
           <div className="panel-header">
@@ -237,6 +354,20 @@ export function AdminDashboardPage() {
                     </div>
                     <span className="page-subtitle">{new Date(report.created_at).toLocaleString()}</span>
                   </div>
+                  {report.paper_public_id && getActiveTokenForPaper(report.paper_public_id) && (
+                    <div style={{ marginTop: "0.35rem" }}>
+                      <EditTokenCountdown
+                        expiresAt={getActiveTokenForPaper(report.paper_public_id)!.expires_at}
+                        onExpired={() => {
+                          setStepupTokensByPaper((prev) => {
+                            const next = { ...prev };
+                            delete next[report.paper_public_id as string];
+                            return next;
+                          });
+                        }}
+                      />
+                    </div>
+                  )}
                   <p style={{ marginTop: "0.35rem" }}>
                     <strong>Reporter:</strong> {report.reporter_username} · <strong>Question Ref:</strong>{" "}
                     <code>{report.question_public_id}</code> · <strong>Paper Ref:</strong>{" "}

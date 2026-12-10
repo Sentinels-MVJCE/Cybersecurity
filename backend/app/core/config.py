@@ -87,6 +87,15 @@ class Settings:
     candidate_share_enabled: bool = False
     leak_report_max_per_window: int = 5
     leak_report_window_seconds: int = 300
+    stepup_token_ttl_seconds: int = 600
+    stepup_max_attempts: int = 5
+    stepup_lockout_seconds: int = 300
+    paper_question_cap: int = 90
+    trust_proxy_headers: bool = False
+    anomaly_baseline_sessions: int = 3
+    anomaly_setter_lookback_days: int = 7
+    anomaly_burst_max_additions: int = 5
+    anomaly_burst_window_seconds: int = 600
 
 
 @dataclass(frozen=True)
@@ -217,6 +226,25 @@ def get_settings() -> Settings:
     leak_report_window_seconds = max(
         10, int(os.getenv("LEAK_REPORT_WINDOW_SECONDS", "300"))
     )
+    stepup_token_ttl_seconds = max(
+        30, int(os.getenv("STEPUP_TOKEN_TTL_SECONDS", "600"))
+    )
+    stepup_max_attempts = max(1, int(os.getenv("STEPUP_MAX_ATTEMPTS", "5")))
+    stepup_lockout_seconds = max(10, int(os.getenv("STEPUP_LOCKOUT_SECONDS", "300")))
+    paper_question_cap = max(1, int(os.getenv("PAPER_QUESTION_CAP", "90")))
+    trust_proxy_headers = _parse_bool(os.getenv("TRUST_PROXY_HEADERS"), default=False)
+    anomaly_baseline_sessions = max(
+        0, int(os.getenv("ANOMALY_BASELINE_SESSIONS", "3"))
+    )
+    anomaly_setter_lookback_days = max(
+        1, int(os.getenv("ANOMALY_SETTER_LOOKBACK_DAYS", "7"))
+    )
+    anomaly_burst_max_additions = max(
+        1, int(os.getenv("ANOMALY_BURST_MAX_ADDITIONS", "5"))
+    )
+    anomaly_burst_window_seconds = max(
+        10, int(os.getenv("ANOMALY_BURST_WINDOW_SECONDS", "600"))
+    )
 
     return Settings(
         database_url=database_url,
@@ -261,6 +289,15 @@ def get_settings() -> Settings:
         candidate_share_enabled=candidate_share_enabled,
         leak_report_max_per_window=leak_report_max_per_window,
         leak_report_window_seconds=leak_report_window_seconds,
+        stepup_token_ttl_seconds=stepup_token_ttl_seconds,
+        stepup_max_attempts=stepup_max_attempts,
+        stepup_lockout_seconds=stepup_lockout_seconds,
+        paper_question_cap=paper_question_cap,
+        trust_proxy_headers=trust_proxy_headers,
+        anomaly_baseline_sessions=anomaly_baseline_sessions,
+        anomaly_setter_lookback_days=anomaly_setter_lookback_days,
+        anomaly_burst_max_additions=anomaly_burst_max_additions,
+        anomaly_burst_window_seconds=anomaly_burst_window_seconds,
     )
 
 

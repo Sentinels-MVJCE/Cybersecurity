@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import hmac
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from fastapi import Depends, HTTPException, Request, status
@@ -12,9 +13,51 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.auth import TokenError, decode_access_token
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.db import get_db
-from app.models import CandidateSession, ExamCandidate, KeyCustodian, User, UserRole
+from app.models import (
+    CandidateSession,
+    ExamCandidate,
+    KeyCustodian,
+    User,
+    UserRole,
+    UserSession,
+)
+
+
+@dataclass(frozen=True)
+class SessionContext:
+    """Server-observed attribution context for the current authenticated request."""
+
+    session_id: str | None
+    source_ip: str
+    device_fingerprint: str | None
+
+
+def resolve_client_ip(request: Request, settings: Settings | None = None) -> str:
+    """Resolve client IP from server-side socket, honoring X-Forwarded-For only if trusted."""
+    cfg = settings or get_settings()
+    if cfg.trust_proxy_headers:
+        xff = request.headers.get("x-forwarded-for", "").strip()
+        if xff:
+            first = xff.split(",")[0].strip()
+            if first:
+                return first[:64]
+    if request.client and request.client.host:
+        return str(request.client.host)[:64]
+    return "unknown"
+
+
+def resolve_device_fingerprint(request: Request) -> str | None:
+    """Extract client-supplied device fingerprint hint (spoofable, hint only)."""
+    raw = (
+        request.headers.get("x-client-fingerprint")
+        or request.headers.get("x-device-fingerprint")
+        or ""
+    ).strip()
+    if not raw:
+        return None
+    return raw[:255]
 
 
 def get_current_user(
@@ -49,7 +92,40 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account is deactivated",
         )
+    if payload.session_id:
+        user_sess = db.scalar(
+            select(UserSession).where(
+                UserSession.public_id == payload.session_id,
+                UserSession.user_id == user.id,
+            )
+        )
+        if user_sess is None or not user_sess.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication session has been revoked",
+            )
+        user_sess.last_seen_at = datetime.now(timezone.utc).replace(microsecond=0)
+
+    request.state.session_id = payload.session_id
+    request.state.source_ip = resolve_client_ip(request, settings)
+    request.state.device_fingerprint = resolve_device_fingerprint(request)
     return user
+
+
+def get_session_context(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+) -> SessionContext:
+    """Return attribution context populated by `get_current_user`."""
+    _ = current_user
+    settings = get_settings()
+    return SessionContext(
+        session_id=getattr(request.state, "session_id", None),
+        source_ip=getattr(request.state, "source_ip", None)
+        or resolve_client_ip(request, settings),
+        device_fingerprint=getattr(request.state, "device_fingerprint", None)
+        or resolve_device_fingerprint(request),
+    )
 
 
 def require_roles(*allowed_roles: UserRole) -> Callable[[User], User]:

@@ -88,6 +88,11 @@ export interface Question {
   rejection_reason: string | null;
   replaces_question_id?: number | null;
   replaces_question_public_id?: string | null;
+  author_username?: string | null;
+  acting_session_id?: string | null;
+  source_ip?: string | null;
+  device_fingerprint?: string | null;
+  created_via?: string;
   created_at: string;
   updated_at: string;
 }
@@ -1039,4 +1044,53 @@ export interface LeakUnlockResult {
   repackaged_package_public_ids: string[];
   requires_fresh_phase3c_release: boolean;
   resolution_reason: string;
+}
+
+export interface TotpStatus {
+  enrolled: boolean;
+  pending_confirmation: boolean;
+  unused_recovery_codes_count: number;
+}
+
+export interface TotpEnrollStart {
+  otpauth_uri: string;
+  issuer: string;
+  account_name: string;
+  notice: string;
+}
+
+export interface TotpEnrollConfirm {
+  enabled: boolean;
+  recovery_codes: string[];
+  one_time_notice: string;
+}
+
+export type StepupScopeType = "PAPER" | "PAPER_CAP";
+
+export interface StepupIssueResponse {
+  edit_token: string;
+  expires_at: string;
+  ttl_seconds: number;
+  scope_type: StepupScopeType;
+  paper_public_id: string | null;
+  session_id: string;
+}
+
+export interface AdminSecurityAlert {
+  event_type: string;
+  reason_code: string;
+  actor_username: string;
+  session_id: string | null;
+  source_ip: string | null;
+  device_fingerprint: string | null;
+  target_type: string;
+  target_ref: string;
+  investigation_flag: string;
+  created_at: string;
+}
+
+export interface PaperQuestionCapInfo {
+  paper_question_cap: number;
+  updated_by_username: string | null;
+  updated_at: string | null;
 }

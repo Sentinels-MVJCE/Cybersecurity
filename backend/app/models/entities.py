@@ -93,6 +93,22 @@ class LeakReportStatus(str, enum.Enum):
     RESOLVED_FALSE_ALARM = "RESOLVED_FALSE_ALARM"
 
 
+class CreatedVia(str, enum.Enum):
+    SETTER = "SETTER"
+    ADMIN_STEPUP = "ADMIN_STEPUP"
+
+
+class QuestionEditAction(str, enum.Enum):
+    INSERT = "INSERT"
+    EDIT = "EDIT"
+    DELETE = "DELETE"
+
+
+class StepupScopeType(str, enum.Enum):
+    PAPER = "PAPER"
+    PAPER_CAP = "PAPER_CAP"
+
+
 class DistributionStatus(str, enum.Enum):
     SEALED = "SEALED"
     RELEASED = "RELEASED"
@@ -284,6 +300,18 @@ class Question(Base):
     replaces_question_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("questions.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    author_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    acting_session_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    source_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    device_fingerprint: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_via: Mapped[CreatedVia] = mapped_column(
+        SAEnum(CreatedVia, name="question_created_via"),
+        default=CreatedVia.SETTER,
+        nullable=False,
+        index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utc_now, nullable=False
     )
@@ -298,6 +326,9 @@ class Question(Base):
     reviewer: Mapped["User | None"] = relationship(
         back_populates="reviewed_questions",
         foreign_keys=[reviewed_by],
+    )
+    author: Mapped["User | None"] = relationship(
+        foreign_keys=[author_user_id],
     )
     topic: Mapped["Topic"] = relationship(back_populates="questions")
     replaces_question: Mapped["Question | None"] = relationship(
@@ -1801,3 +1832,171 @@ class LeakReport(Base):
         foreign_keys=[replacement_question_id]
     )
     resolver: Mapped["User | None"] = relationship(foreign_keys=[resolved_by])
+
+
+class UserSession(Base):
+    """Server-side tracked login sessions for setters & admins (attribution + anomaly checks)."""
+
+    __tablename__ = "user_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role: Mapped[UserRole] = mapped_column(
+        SAEnum(UserRole, name="user_role"), nullable=False, index=True
+    )
+    source_ip: Mapped[str] = mapped_column(String(64), nullable=False)
+    device_fingerprint: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    revoke_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    user: Mapped["User"] = relationship()
+
+
+class AdminTotpCredential(Base):
+    """Encrypted-at-rest TOTP credential (RFC 6238) for ADMIN accounts only."""
+
+    __tablename__ = "admin_totp_credentials"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False
+    )
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    encrypted_secret_json: Mapped[str] = mapped_column(Text, nullable=False)
+    last_used_step: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+    confirmed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+    user: Mapped["User"] = relationship()
+
+
+class AdminRecoveryCode(Base):
+    """Argon2id-hashed one-time TOTP recovery codes for ADMIN accounts."""
+
+    __tablename__ = "admin_recovery_codes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    code_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+
+    user: Mapped["User"] = relationship()
+
+
+class AdminEditToken(Base):
+    """Short-lived, session-bound, paper-scoped step-up edit token (stored HMAC-hashed)."""
+
+    __tablename__ = "admin_edit_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    session_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    scope_type: Mapped[StepupScopeType] = mapped_column(
+        SAEnum(StepupScopeType, name="stepup_scope_type"),
+        default=StepupScopeType.PAPER,
+        nullable=False,
+    )
+    paper_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("papers.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    source_ip: Mapped[str] = mapped_column(String(64), nullable=False)
+    device_fingerprint: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, index=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    revoke_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+
+    user: Mapped["User"] = relationship()
+    paper: Mapped["Paper | None"] = relationship()
+
+
+class StepupAttemptCounter(Base):
+    """Per-account and per-IP failed step-up rate limiting and lockout state."""
+
+    __tablename__ = "stepup_attempt_counters"
+    __table_args__ = (
+        UniqueConstraint("scope_type", "scope_key", name="uq_stepup_attempt_scope"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    scope_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    scope_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    first_attempt_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    locked_until: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class QuestionEditHistory(Base):
+    """Append-only attribution log for INSERT/EDIT/DELETE (never stores question text or secrets)."""
+
+    __tablename__ = "question_edit_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    question_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("questions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    paper_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("papers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    action: Mapped[QuestionEditAction] = mapped_column(
+        SAEnum(QuestionEditAction, name="question_edit_action"), nullable=False
+    )
+    author_user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    acting_session_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    source_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    device_fingerprint: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_via: Mapped[CreatedVia] = mapped_column(
+        SAEnum(CreatedVia, name="question_created_via"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False, index=True
+    )
+
+    question: Mapped["Question"] = relationship()
+    paper: Mapped["Paper | None"] = relationship()
+    author: Mapped["User"] = relationship()
+
+
+class SystemSecuritySetting(Base):
+    """Persisted audited system limits (e.g. runtime PAPER_QUESTION_CAP raised via step-up)."""
+
+    __tablename__ = "system_security_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(String(255), nullable=False)
+    updated_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+
+    updater: Mapped["User | None"] = relationship()

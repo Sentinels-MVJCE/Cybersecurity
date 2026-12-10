@@ -1177,12 +1177,14 @@ export function manualLockBatchPaper(
 export function unlockLeakWithReplacement(
   reportPublicId: string,
   replacementQuestionPublicId: string,
-  reason: string
+  reason: string,
+  editToken?: string
 ): Promise<import("./types").LeakUnlockResult> {
   return request<import("./types").LeakUnlockResult>(
     `/api/admin/leak-reports/${encodeURIComponent(reportPublicId)}/unlock-with-replacement`,
     {
       method: "POST",
+      headers: editToken ? { "X-Admin-Edit-Token": editToken } : undefined,
       body: JSON.stringify({
         replacement_question_public_id: replacementQuestionPublicId,
         reason,
@@ -1193,13 +1195,111 @@ export function unlockLeakWithReplacement(
 
 export function unlockLeakFalseAlarm(
   reportPublicId: string,
-  reason: string
+  reason: string,
+  editToken?: string
 ): Promise<import("./types").LeakUnlockResult> {
   return request<import("./types").LeakUnlockResult>(
     `/api/admin/leak-reports/${encodeURIComponent(reportPublicId)}/unlock-false-alarm`,
     {
       method: "POST",
+      headers: editToken ? { "X-Admin-Edit-Token": editToken } : undefined,
       body: JSON.stringify({ reason }),
     }
   );
+}
+
+export function fetchAdminTotpStatus(): Promise<import("./types").TotpStatus> {
+  return request<import("./types").TotpStatus>("/api/admin/totp/status");
+}
+
+export function startAdminTotpEnrollment(): Promise<import("./types").TotpEnrollStart> {
+  return request<import("./types").TotpEnrollStart>("/api/admin/totp/enroll/start", {
+    method: "POST",
+  });
+}
+
+export function confirmAdminTotpEnrollment(
+  totpCode: string
+): Promise<import("./types").TotpEnrollConfirm> {
+  return request<import("./types").TotpEnrollConfirm>("/api/admin/totp/enroll/confirm", {
+    method: "POST",
+    body: JSON.stringify({ totp_code: totpCode }),
+  });
+}
+
+export function issueAdminStepupToken(payload: {
+  password: string;
+  totp_code?: string;
+  recovery_code?: string;
+  paper_ref?: string;
+  scope_type?: import("./types").StepupScopeType;
+}): Promise<import("./types").StepupIssueResponse> {
+  return request<import("./types").StepupIssueResponse>("/api/admin/stepup/issue", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchAdminSecurityAlerts(): Promise<import("./types").AdminSecurityAlert[]> {
+  return request<import("./types").AdminSecurityAlert[]>("/api/admin/security-alerts");
+}
+
+export function adminInsertPaperQuestion(
+  paperRef: string,
+  payload: QuestionPayload,
+  editToken: string
+): Promise<Question> {
+  return request<Question>(
+    `/api/admin/papers/${encodeURIComponent(paperRef)}/questions`,
+    {
+      method: "POST",
+      headers: { "X-Admin-Edit-Token": editToken },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function adminEditPaperQuestion(
+  paperRef: string,
+  questionRef: string,
+  payload: QuestionPayload,
+  editToken: string
+): Promise<Question> {
+  return request<Question>(
+    `/api/admin/papers/${encodeURIComponent(paperRef)}/questions/${encodeURIComponent(questionRef)}`,
+    {
+      method: "PUT",
+      headers: { "X-Admin-Edit-Token": editToken },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function adminDeletePaperQuestion(
+  paperRef: string,
+  questionRef: string,
+  editToken: string
+): Promise<{ message: string; paper_public_id: string }> {
+  return request<{ message: string; paper_public_id: string }>(
+    `/api/admin/papers/${encodeURIComponent(paperRef)}/questions/${encodeURIComponent(questionRef)}`,
+    {
+      method: "DELETE",
+      headers: { "X-Admin-Edit-Token": editToken },
+    }
+  );
+}
+
+export function fetchPaperQuestionCap(): Promise<import("./types").PaperQuestionCapInfo> {
+  return request<import("./types").PaperQuestionCapInfo>("/api/admin/settings/paper-question-cap");
+}
+
+export function updatePaperQuestionCap(
+  paperQuestionCap: number,
+  editToken: string
+): Promise<import("./types").PaperQuestionCapInfo> {
+  return request<import("./types").PaperQuestionCapInfo>("/api/admin/settings/paper-question-cap", {
+    method: "PUT",
+    headers: { "X-Admin-Edit-Token": editToken },
+    body: JSON.stringify({ paper_question_cap: paperQuestionCap }),
+  });
 }

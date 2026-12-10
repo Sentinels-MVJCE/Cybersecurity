@@ -11,6 +11,10 @@ class NotFoundError(ServiceError):
     """Requested resource does not exist."""
 
 
+class AuthenticationError(ServiceError):
+    """Credentials or second-factor verification failed."""
+
+
 class ForbiddenError(ServiceError):
     """Caller lacks permission to perform the requested action."""
 

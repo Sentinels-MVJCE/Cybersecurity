@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ApiError,
+  adminDeletePaperQuestion,
   fetchBatchPaperDetail,
   manualLockBatchPaper,
   verifyBatchPaper,
@@ -9,7 +10,9 @@ import {
 import type {
   BatchPaperDetail,
   ExtendedPaperVerifyResult,
+  StepupIssueResponse,
 } from "../api/types";
+import { AdminPaperStepupPanel } from "../components/AdminPaperStepupPanel";
 import { IntegrityBadge } from "../components/StatusBadge";
 
 export function BatchPaperDetailsPage() {
@@ -23,7 +26,14 @@ export function BatchPaperDetailsPage() {
   const [lockReason, setLockReason] = useState("");
   const [lockBusy, setLockBusy] = useState(false);
   const [lockNotice, setLockNotice] = useState<string | null>(null);
+  const [stepupToken, setStepupToken] = useState<StepupIssueResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const reloadBatchPaper = async () => {
+    if (!paperPublicId) return;
+    const detail = await fetchBatchPaperDetail(paperPublicId);
+    setPaper(detail);
+  };
 
   useEffect(() => {
     let active = true;
@@ -254,6 +264,13 @@ export function BatchPaperDetailsPage() {
             <h3 className="panel-title" style={{ marginBottom: 12 }}>
               Ordered Questions ({paper.questions.length})
             </h3>
+            <AdminPaperStepupPanel
+              paperRef={paper.public_id}
+              activeToken={stepupToken}
+              onTokenChange={setStepupToken}
+              onChanged={reloadBatchPaper}
+              onError={setError}
+            />
             <div className="table-wrap">
               <table>
                 <thead>
@@ -261,8 +278,9 @@ export function BatchPaperDetailsPage() {
                     <th>Pos</th>
                     <th>Topic</th>
                     <th>Difficulty</th>
-                    <th>Setter</th>
+                    <th>Author / Via</th>
                     <th>Question Text</th>
+                    {stepupToken && <th>Actions</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -275,8 +293,34 @@ export function BatchPaperDetailsPage() {
                           {item.question.difficulty}
                         </span>
                       </td>
-                      <td>{item.question.setter_username}</td>
+                      <td>
+                        <div>{item.question.author_username ?? item.question.setter_username}</div>
+                        <span className="badge badge-neutral">
+                          {item.question.created_via ?? "SETTER"}
+                        </span>
+                      </td>
                       <td>{item.question.text}</td>
+                      {stepupToken && (
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            onClick={() => {
+                              void adminDeletePaperQuestion(
+                                paper.public_id,
+                                item.question.public_id,
+                                stepupToken.edit_token
+                              )
+                                .then(reloadBatchPaper)
+                                .catch((err) =>
+                                  setError(err instanceof ApiError ? err.message : "Delete failed")
+                                );
+                            }}
+                          >
+                            Remove
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>

@@ -2,11 +2,13 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ApiError,
+  adminDeletePaperQuestion,
   fetchPaperDetail,
   manualLockPaper,
   verifyPaper,
 } from "../api/client";
-import type { PaperDetail, PaperVerifyResult } from "../api/types";
+import type { PaperDetail, PaperVerifyResult, StepupIssueResponse } from "../api/types";
+import { AdminPaperStepupPanel } from "../components/AdminPaperStepupPanel";
 import { IntegrityBadge } from "../components/StatusBadge";
 
 export function PaperDetailsPage() {
@@ -19,7 +21,14 @@ export function PaperDetailsPage() {
   const [lockReason, setLockReason] = useState("");
   const [lockBusy, setLockBusy] = useState(false);
   const [lockNotice, setLockNotice] = useState<string | null>(null);
+  const [stepupToken, setStepupToken] = useState<StepupIssueResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const reloadPaper = async () => {
+    if (!paperId) return;
+    const detail = await fetchPaperDetail(Number(paperId));
+    setPaper(detail);
+  };
 
   useEffect(() => {
     let active = true;
@@ -213,6 +222,13 @@ export function PaperDetailsPage() {
             <h3 className="panel-title" style={{ marginBottom: 12 }}>
               Ordered Questions
             </h3>
+            <AdminPaperStepupPanel
+              paperRef={String(paper.id)}
+              activeToken={stepupToken}
+              onTokenChange={setStepupToken}
+              onChanged={reloadPaper}
+              onError={setError}
+            />
             <div className="table-wrap">
               <table>
                 <thead>
@@ -221,8 +237,9 @@ export function PaperDetailsPage() {
                     <th>Question ID</th>
                     <th>Topic</th>
                     <th>Difficulty</th>
-                    <th>Setter</th>
+                    <th>Author / Via</th>
                     <th>Question Text</th>
+                    {stepupToken && <th>Actions</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -236,8 +253,34 @@ export function PaperDetailsPage() {
                           {item.question.difficulty}
                         </span>
                       </td>
-                      <td>{item.question.setter_username}</td>
+                      <td>
+                        <div>{item.question.author_username ?? item.question.setter_username}</div>
+                        <span className="badge badge-neutral">
+                          {item.question.created_via ?? "SETTER"}
+                        </span>
+                      </td>
                       <td>{item.question.text}</td>
+                      {stepupToken && (
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            onClick={() => {
+                              void adminDeletePaperQuestion(
+                                String(paper.id),
+                                item.question.public_id,
+                                stepupToken.edit_token
+                              )
+                                .then(reloadPaper)
+                                .catch((err) =>
+                                  setError(err instanceof ApiError ? err.message : "Delete failed")
+                                );
+                            }}
+                          >
+                            Remove
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>

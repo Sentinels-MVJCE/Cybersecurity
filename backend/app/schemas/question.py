@@ -210,6 +210,11 @@ class QuestionOut(BaseModel):
     rejection_reason: str | None
     replaces_question_id: int | None = None
     replaces_question_public_id: str | None = None
+    author_username: str | None = None
+    acting_session_id: str | None = None
+    source_ip: str | None = None
+    device_fingerprint: str | None = None
+    created_via: str = "SETTER"
     created_at: datetime
     updated_at: datetime
 

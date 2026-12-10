@@ -68,6 +68,7 @@ from app.schemas.releases import (
 )
 from app.schemas.security import KeyReleaseSessionOut, PaperDistributionOut
 from app.services.exceptions import (
+    AuthenticationError,
     DuplicateQuestionError,
     DuplicateResourceError,
     FieldValidationError,
@@ -129,6 +130,19 @@ def to_question_out(question: Question) -> QuestionOut:
         replaces_question_id=question.replaces_question_id,
         replaces_question_public_id=(
             question.replaces_question.public_id if question.replaces_question else None
+        ),
+        author_username=(
+            question.author.username
+            if getattr(question, "author", None) is not None
+            else question.setter.username
+        ),
+        acting_session_id=question.acting_session_id,
+        source_ip=question.source_ip,
+        device_fingerprint=question.device_fingerprint,
+        created_via=(
+            question.created_via.value
+            if hasattr(question.created_via, "value")
+            else str(question.created_via or "SETTER")
         ),
         created_at=question.created_at,
         updated_at=question.updated_at,
@@ -529,6 +543,8 @@ def to_exam_centre_detail_out(
 
 
 def handle_service_error(exc: ServiceError) -> HTTPException:
+    if isinstance(exc, AuthenticationError):
+        return HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc))
     if isinstance(exc, RateLimitError):
         return HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,

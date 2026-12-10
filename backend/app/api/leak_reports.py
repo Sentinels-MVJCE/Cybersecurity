@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
@@ -10,8 +10,13 @@ from app.api.serializers import handle_service_error
 from app.core.auth import TokenError, decode_access_token
 from app.core.config import get_settings
 from app.core.db import get_db
-from app.core.permissions import get_current_candidate_session, require_admin
-from app.models import LeakReport, LeakReportStatus, Paper, PaperQuestion, User
+from app.core.permissions import (
+    SessionContext,
+    get_current_candidate_session,
+    get_session_context,
+    require_admin,
+)
+from app.models import LeakReport, LeakReportStatus, Paper, PaperQuestion, StepupScopeType, User
 from app.schemas.leak_response import (
     AdminManualLockRequest,
     DecoySharePayloadOut,
@@ -21,7 +26,7 @@ from app.schemas.leak_response import (
     UnlockFalseAlarmRequest,
     UnlockWithReplacementRequest,
 )
-from app.services import leak_response_service
+from app.services import leak_response_service, stepup_service
 from app.services.exceptions import ServiceError
 
 router = APIRouter(tags=["leak-response"])
@@ -212,6 +217,37 @@ def admin_manual_lock_batch_paper(
         raise handle_service_error(exc) from exc
 
 
+def _verify_unlock_stepup(
+    db: Session,
+    *,
+    report_public_id: str,
+    admin: User,
+    ctx: SessionContext,
+    raw_token: str | None,
+) -> None:
+    report = db.scalar(
+        select(LeakReport)
+        .options(joinedload(LeakReport.question), joinedload(LeakReport.paper))
+        .where(LeakReport.public_id == report_public_id)
+    )
+    if report is None:
+        raise HTTPException(status_code=404, detail="Leak report not found")
+    target_paper = report.paper
+    if target_paper is None:
+        papers = leak_response_service._resolve_target_papers(
+            db, question=report.question, paper_public_id=None
+        )
+        target_paper = papers[0] if papers else None
+    stepup_service.require_valid_edit_token(
+        db,
+        admin=admin,
+        ctx=ctx,
+        raw_token=raw_token,
+        expected_scope=StepupScopeType.PAPER,
+        paper_id=target_paper.id if target_paper else None,
+    )
+
+
 @router.post(
     "/api/admin/leak-reports/{report_public_id}/unlock-with-replacement",
     response_model=LeakUnlockResultOut,
@@ -220,9 +256,18 @@ def admin_unlock_with_replacement(
     report_public_id: str,
     payload: UnlockWithReplacementRequest,
     current_admin: User = Depends(require_admin),
+    ctx: SessionContext = Depends(get_session_context),
+    x_admin_edit_token: str | None = Header(default=None, alias="X-Admin-Edit-Token"),
     db: Session = Depends(get_db),
 ) -> LeakUnlockResultOut:
     try:
+        _verify_unlock_stepup(
+            db,
+            report_public_id=report_public_id,
+            admin=current_admin,
+            ctx=ctx,
+            raw_token=x_admin_edit_token,
+        )
         res = leak_response_service.unlock_with_replacement(
             db,
             report_public_id=report_public_id,
@@ -243,9 +288,18 @@ def admin_unlock_false_alarm(
     report_public_id: str,
     payload: UnlockFalseAlarmRequest,
     current_admin: User = Depends(require_admin),
+    ctx: SessionContext = Depends(get_session_context),
+    x_admin_edit_token: str | None = Header(default=None, alias="X-Admin-Edit-Token"),
     db: Session = Depends(get_db),
 ) -> LeakUnlockResultOut:
     try:
+        _verify_unlock_stepup(
+            db,
+            report_public_id=report_public_id,
+            admin=current_admin,
+            ctx=ctx,
+            raw_token=x_admin_edit_token,
+        )
         res = leak_response_service.unlock_false_alarm(
             db,
             report_public_id=report_public_id,

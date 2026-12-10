@@ -573,17 +573,29 @@ def test_6_replacement_plus_admin_approval_unlocks_while_setter_or_invalid_fails
         == ExamSessionStatus.LEAK_LOCKED
     )
 
-    # 2. Admin rejects self-replacement, unreferenced question, and PENDING replacement
+    # 2. Admin rejects self-replacement, unreferenced question, and PENDING replacement (with step-up header)
+    from tests.test_admin_edit_stepup import _enroll_admin_totp, _issue_stepup_for_paper
+
     login_client(client, test_env["SEED_ADMIN_USERNAME"], test_env["SEED_ADMIN_PASSWORD"])
+    sec, _ = _enroll_admin_totp(client)
+    stepup = _issue_stepup_for_paper(
+        client,
+        password=test_env["SEED_ADMIN_PASSWORD"],
+        secret_b32=sec,
+        paper_ref=paper.public_id,
+    )
+    stepup_hdr = {"X-Admin-Edit-Token": stepup["edit_token"]}
     same_fail = client.post(
         f"/api/admin/leak-reports/{report_pub}/unlock-with-replacement",
         json={"replacement_question_public_id": leaked_q.public_id, "reason": "Invalid self replace"},
+        headers=stepup_hdr,
     )
     assert same_fail.status_code == 422
 
     pend_fail = client.post(
         f"/api/admin/leak-reports/{report_pub}/unlock-with-replacement",
         json={"replacement_question_public_id": pending_rep["public_id"], "reason": "Still pending"},
+        headers=stepup_hdr,
     )
     assert pend_fail.status_code == 409
 
@@ -600,6 +612,7 @@ def test_6_replacement_plus_admin_approval_unlocks_while_setter_or_invalid_fails
             "replacement_question_public_id": pending_rep["public_id"],
             "reason": "Verified clean replacement inserted and approved",
         },
+        headers=stepup_hdr,
     )
     assert unlock_res.status_code == 200, unlock_res.text
     u_data = unlock_res.json()
@@ -653,10 +666,20 @@ def test_7_manual_admin_lock_and_false_alarm_unlock(
     report_data = ok.json()
     assert report_data["source"] == "ADMIN_MANUAL"
 
-    # Admin false-alarm unlock requires written reason and restores cleanly
+    # Admin false-alarm unlock requires written reason + step-up token and restores cleanly
+    from tests.test_admin_edit_stepup import _enroll_admin_totp, _issue_stepup_for_paper
+
+    sec, _ = _enroll_admin_totp(client)
+    stepup = _issue_stepup_for_paper(
+        client,
+        password=test_env["SEED_ADMIN_PASSWORD"],
+        secret_b32=sec,
+        paper_ref=paper.public_id,
+    )
     fa = client.post(
         f"/api/admin/leak-reports/{report_data['public_id']}/unlock-false-alarm",
         json={"reason": "Confirmed photocopy was training blank from archive"},
+        headers={"X-Admin-Edit-Token": stepup["edit_token"]},
     )
     assert fa.status_code == 200, fa.text
     fa_data = fa.json()
@@ -942,14 +965,24 @@ def test_11_e2e_share_lock_to_replacement_repackage_and_fresh_release_resume(
         approve=True,
     )
 
-    # Step D: Admin approves unlock -> paper regenerated & validated, repackaged v2, session unlocked
+    # Step D: Admin approves unlock with step-up -> paper regenerated & validated, repackaged v2, session unlocked
+    from tests.test_admin_edit_stepup import _enroll_admin_totp, _issue_stepup_for_paper
+
     login_client(client, test_env["SEED_ADMIN_USERNAME"], test_env["SEED_ADMIN_PASSWORD"])
+    sec, _ = _enroll_admin_totp(client)
+    stepup = _issue_stepup_for_paper(
+        client,
+        password=test_env["SEED_ADMIN_PASSWORD"],
+        secret_b32=sec,
+        paper_ref=paper.public_id,
+    )
     unlock_res = client.post(
         f"/api/admin/leak-reports/{report_pub}/unlock-with-replacement",
         json={
             "replacement_question_public_id": rep_q["public_id"],
             "reason": "Approved replacement for E2E re-release",
         },
+        headers={"X-Admin-Edit-Token": stepup["edit_token"]},
     )
     assert unlock_res.status_code == 200, unlock_res.text
     unlock_body = unlock_res.json()

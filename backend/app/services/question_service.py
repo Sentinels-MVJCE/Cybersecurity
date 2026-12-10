@@ -12,7 +12,16 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
-from app.models import Question, QuestionStatus, Topic, User, UserRole
+from app.models import (
+    CreatedVia,
+    Question,
+    QuestionEditAction,
+    QuestionEditHistory,
+    QuestionStatus,
+    Topic,
+    User,
+    UserRole,
+)
 from app.models.entities import new_uuid, utc_now
 from app.schemas.question import QuestionCreate, QuestionUpdate
 from app.security.audit import record_audit_event
@@ -215,6 +224,7 @@ def _question_query_with_relations():
         select(Question)
         .options(
             joinedload(Question.setter),
+            joinedload(Question.author),
             joinedload(Question.topic),
             joinedload(Question.reviewer),
             joinedload(Question.replaces_question),
@@ -232,7 +242,15 @@ def _ensure_active_topic(db: Session, topic_id: int) -> Topic:
     return topic
 
 
-def create_question(db: Session, setter: User, payload: QuestionCreate) -> Question:
+def create_question(
+    db: Session,
+    setter: User,
+    payload: QuestionCreate,
+    *,
+    session_id: str | None = None,
+    source_ip: str | None = None,
+    device_fingerprint: str | None = None,
+) -> Question:
     """Create a new PENDING question associated strictly with the authenticated setter."""
     if setter.role != UserRole.SETTER:
         raise ForbiddenError("Only setters can submit questions")
@@ -296,6 +314,11 @@ def create_question(db: Session, setter: User, payload: QuestionCreate) -> Quest
         reviewed_at=None,
         rejection_reason=None,
         replaces_question_id=replaces_q_id,
+        author_user_id=setter.id,
+        acting_session_id=session_id,
+        source_ip=source_ip,
+        device_fingerprint=device_fingerprint,
+        created_via=CreatedVia.SETTER,
         created_at=now,
         updated_at=now,
     )
@@ -308,6 +331,20 @@ def create_question(db: Session, setter: User, payload: QuestionCreate) -> Quest
             "A duplicate question already exists in the question bank"
         ) from exc
 
+    db.add(
+        QuestionEditHistory(
+            public_id=new_uuid(),
+            question_id=question.id,
+            paper_id=None,
+            action=QuestionEditAction.INSERT,
+            author_user_id=setter.id,
+            acting_session_id=session_id,
+            source_ip=source_ip,
+            device_fingerprint=device_fingerprint,
+            created_via=CreatedVia.SETTER,
+            created_at=now,
+        )
+    )
     record_audit_event(
         db,
         event_type="QUESTION_SUBMITTED",
@@ -315,7 +352,15 @@ def create_question(db: Session, setter: User, payload: QuestionCreate) -> Quest
         actor_username=setter.username,
         target_type="QUESTION",
         target_ref=question.public_id,
-        details={"topic": topic.name, "difficulty": payload.difficulty.value},
+        details={
+            "topic": topic.name,
+            "difficulty": payload.difficulty.value,
+            "author_user_id": setter.id,
+            "acting_session_id": session_id,
+            "source_ip": source_ip,
+            "device_fingerprint": device_fingerprint,
+            "created_via": CreatedVia.SETTER.value,
+        },
     )
     db.commit()
 
@@ -381,6 +426,9 @@ def update_setter_question_by_public_id(
     public_id: str,
     setter: User,
     payload: QuestionUpdate,
+    session_id: str | None = None,
+    source_ip: str | None = None,
+    device_fingerprint: str | None = None,
 ) -> Question:
     """Allow a setter to edit their own PENDING or REJECTED question, returning it to PENDING."""
     question = db.scalar(
@@ -432,6 +480,10 @@ def update_setter_question_by_public_id(
     question.reviewed_by = None
     question.reviewed_at = None
     question.rejection_reason = None
+    question.author_user_id = setter.id
+    question.acting_session_id = session_id
+    question.source_ip = source_ip
+    question.device_fingerprint = device_fingerprint
     question.updated_at = utc_now()
 
     try:
@@ -442,6 +494,20 @@ def update_setter_question_by_public_id(
             "A duplicate question already exists in the question bank"
         ) from exc
 
+    db.add(
+        QuestionEditHistory(
+            public_id=new_uuid(),
+            question_id=question.id,
+            paper_id=None,
+            action=QuestionEditAction.EDIT,
+            author_user_id=setter.id,
+            acting_session_id=session_id,
+            source_ip=source_ip,
+            device_fingerprint=device_fingerprint,
+            created_via=CreatedVia.SETTER,
+            created_at=utc_now(),
+        )
+    )
     record_audit_event(
         db,
         event_type="QUESTION_UPDATED",
@@ -449,7 +515,14 @@ def update_setter_question_by_public_id(
         actor_username=setter.username,
         target_type="QUESTION",
         target_ref=question.public_id,
-        details={"status": QuestionStatus.PENDING.value},
+        details={
+            "status": QuestionStatus.PENDING.value,
+            "author_user_id": setter.id,
+            "acting_session_id": session_id,
+            "source_ip": source_ip,
+            "device_fingerprint": device_fingerprint,
+            "created_via": CreatedVia.SETTER.value,
+        },
     )
     db.commit()
 

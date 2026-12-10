@@ -21,6 +21,7 @@ from app.api import (
     packages,
     questions,
     releases,
+    stepup,
     topics,
 )
 from app.core.config import get_settings
@@ -61,6 +62,7 @@ def create_app() -> FastAPI:
             "Content-Type",
             "X-Client-Fingerprint",
             "X-Device-Token",
+            "X-Admin-Edit-Token",
             "Range",
             "If-Range",
         ],
@@ -107,6 +109,7 @@ def create_app() -> FastAPI:
     app.include_router(cbt.router)
     app.include_router(cbt_admin.router)
     app.include_router(leak_reports.router)
+    app.include_router(stepup.router)
 
     dist_dir = (Path(__file__).resolve().parents[2] / "frontend" / "dist").resolve()
     index_file = dist_dir / "index.html"
