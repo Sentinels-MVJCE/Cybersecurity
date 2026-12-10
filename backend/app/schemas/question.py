@@ -140,6 +140,9 @@ class QuestionPayload(BaseModel):
 class QuestionCreate(QuestionPayload):
     """Payload for setter question submission."""
 
+    replaces_question_id: int | None = Field(default=None, gt=0)
+    replaces_question_public_id: str | None = Field(default=None, min_length=8, max_length=64)
+
 
 class QuestionUpdate(QuestionPayload):
     """Payload for setter question revision while PENDING or REJECTED."""
@@ -172,6 +175,7 @@ class SetterQuestionOut(BaseModel):
     correct_option: str
     status: QuestionStatus
     rejection_reason: str | None
+    replaces_question_public_id: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -204,6 +208,8 @@ class QuestionOut(BaseModel):
     reviewer_username: str | None
     reviewed_at: datetime | None
     rejection_reason: str | None
+    replaces_question_id: int | None = None
+    replaces_question_public_id: str | None = None
     created_at: datetime
     updated_at: datetime
 

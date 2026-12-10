@@ -217,6 +217,7 @@ def _question_query_with_relations():
             joinedload(Question.setter),
             joinedload(Question.topic),
             joinedload(Question.reviewer),
+            joinedload(Question.replaces_question),
         )
         .execution_options(populate_existing=True)
     )
@@ -249,6 +250,34 @@ def create_question(db: Session, setter: User, payload: QuestionCreate) -> Quest
     if existing is not None:
         raise DuplicateQuestionError("A duplicate question already exists in the question bank")
 
+    replaces_q_id: int | None = None
+    if payload.replaces_question_public_id is not None or payload.replaces_question_id is not None:
+        target_q: Question | None = None
+        if payload.replaces_question_public_id is not None:
+            target_q = db.scalar(
+                select(Question).where(
+                    Question.public_id == payload.replaces_question_public_id.strip()
+                )
+            )
+        elif payload.replaces_question_id is not None:
+            if setter.role != UserRole.ADMIN:
+                raise FieldValidationError(
+                    "replaces_question_id",
+                    "Use replaces_question_public_id to reference a leaked question",
+                )
+            target_q = db.get(Question, payload.replaces_question_id)
+        if target_q is None:
+            raise FieldValidationError(
+                "replaces_question_public_id",
+                "Referenced leaked question does not exist",
+            )
+        if target_q.status not in {QuestionStatus.LEAKED, QuestionStatus.LOCKED}:
+            raise FieldValidationError(
+                "replaces_question_public_id",
+                "Replacement questions may only target a LEAKED or LOCKED question",
+            )
+        replaces_q_id = target_q.id
+
     now = utc_now()
     question = Question(
         public_id=new_uuid(),
@@ -266,6 +295,7 @@ def create_question(db: Session, setter: User, payload: QuestionCreate) -> Quest
         reviewed_by=None,
         reviewed_at=None,
         rejection_reason=None,
+        replaces_question_id=replaces_q_id,
         created_at=now,
         updated_at=now,
     )
@@ -360,8 +390,10 @@ def update_setter_question_by_public_id(
         raise NotFoundError("Question not found")
     if question.setter_id != setter.id:
         raise ForbiddenError("You are not authorized to modify another setter's question")
-    if question.status == QuestionStatus.APPROVED:
-        raise InvalidStateError("Approved questions are immutable and cannot be edited")
+    if question.status in {QuestionStatus.APPROVED, QuestionStatus.LOCKED, QuestionStatus.LEAKED}:
+        raise InvalidStateError(
+            f"{question.status.value} questions are immutable and cannot be edited"
+        )
 
     if payload.topic_id != question.topic_id:
         _ensure_active_topic(db, payload.topic_id)

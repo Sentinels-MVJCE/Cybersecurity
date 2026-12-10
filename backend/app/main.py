@@ -17,6 +17,7 @@ from app.api import (
     cbt,
     cbt_admin,
     centres,
+    leak_reports,
     packages,
     questions,
     releases,
@@ -105,6 +106,7 @@ def create_app() -> FastAPI:
     app.include_router(releases.router)
     app.include_router(cbt.router)
     app.include_router(cbt_admin.router)
+    app.include_router(leak_reports.router)
 
     dist_dir = (Path(__file__).resolve().parents[2] / "frontend" / "dist").resolve()
     index_file = dist_dir / "index.html"

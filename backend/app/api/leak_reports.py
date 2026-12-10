@@ -1,0 +1,257 @@
+"""API routes for Leak-Response Lock reporting, manual admin locks, and unlock approvals."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
+
+from app.api.serializers import handle_service_error
+from app.core.auth import TokenError, decode_access_token
+from app.core.config import get_settings
+from app.core.db import get_db
+from app.core.permissions import get_current_candidate_session, require_admin
+from app.models import LeakReport, LeakReportStatus, Paper, PaperQuestion, User
+from app.schemas.leak_response import (
+    AdminManualLockRequest,
+    DecoySharePayloadOut,
+    LeakReportCreateRequest,
+    LeakReportOut,
+    LeakUnlockResultOut,
+    UnlockFalseAlarmRequest,
+    UnlockWithReplacementRequest,
+)
+from app.services import leak_response_service
+from app.services.exceptions import ServiceError
+
+router = APIRouter(tags=["leak-response"])
+
+
+def _to_leak_report_out(
+    rec: LeakReport,
+    *,
+    idempotent_replay: bool = False,
+    counts: dict[str, int] | None = None,
+    include_decoy: bool = False,
+) -> LeakReportOut:
+    c = counts or {}
+    return LeakReportOut(
+        public_id=rec.public_id,
+        source=rec.source,
+        reporter_username=rec.reporter_username,
+        question_public_id=rec.question.public_id,
+        paper_public_id=rec.paper.public_id if rec.paper else None,
+        session_public_id=rec.exam_session.public_id if rec.exam_session else None,
+        client_request_id=rec.client_request_id,
+        reason=rec.reason,
+        investigation_flag=rec.investigation_flag,
+        status=rec.status,
+        replacement_question_public_id=(
+            rec.replacement_question.public_id if rec.replacement_question else None
+        ),
+        resolved_by_username=rec.resolver.username if rec.resolver else None,
+        resolution_reason=rec.resolution_reason,
+        resolved_at=rec.resolved_at,
+        created_at=rec.created_at,
+        idempotent_replay=idempotent_replay,
+        locked_papers_count=c.get("locked_papers_count", 0),
+        revoked_packages_count=c.get("revoked_packages_count", 0),
+        invalidated_releases_count=c.get("invalidated_releases_count", 0),
+        decoy_share=(
+            DecoySharePayloadOut(
+                **leak_response_service.build_decoy_share_payload(rec.question.public_id)
+            )
+            if include_decoy
+            else None
+        ),
+    )
+
+
+def _resolve_optional_user(request: Request, db: Session) -> User | None:
+    settings = get_settings()
+    token = request.cookies.get(settings.cookie_name)
+    if not token:
+        return None
+    try:
+        payload = decode_access_token(token, settings)
+    except TokenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired authentication token",
+        ) from exc
+    user = db.get(User, payload.user_id)
+    if user is None or not user.is_active or user.role.value != payload.role:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authentication session",
+        )
+    return user
+
+
+@router.get("/api/cbt/share-config")
+def get_candidate_share_config() -> dict[str, bool]:
+    """Return whether demo candidate share trigger is enabled (default False)."""
+    settings = get_settings()
+    return {"candidate_share_enabled": settings.candidate_share_enabled}
+
+
+@router.post("/api/leak-reports", response_model=LeakReportOut, status_code=status.HTTP_201_CREATED)
+def submit_leak_report(
+    payload: LeakReportCreateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> LeakReportOut:
+    """Report a question leak trigger from an authenticated Setter, Admin, or authorized Candidate."""
+    user = _resolve_optional_user(request, db)
+    cand = None
+    if user is None:
+        try:
+            cand, _sess = get_current_candidate_session(request, db)
+        except HTTPException as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required to submit a leak report",
+            ) from exc
+
+    try:
+        report, replay, counts = leak_response_service.report_leak_and_lock(
+            db,
+            question_public_id=payload.question_public_id,
+            paper_public_id=payload.paper_public_id,
+            source=payload.source,
+            client_request_id=payload.client_request_id,
+            reason=payload.reason,
+            reporter_user=user,
+            reporter_candidate=cand,
+        )
+        return _to_leak_report_out(
+            report,
+            idempotent_replay=replay,
+            counts=counts,
+            include_decoy=True,
+        )
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.get("/api/admin/leak-reports", response_model=list[LeakReportOut])
+def admin_list_leak_reports(
+    status_filter: LeakReportStatus | None = Query(default=None, alias="status"),
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> list[LeakReportOut]:
+    rows = leak_response_service.list_leak_reports(db, status_filter=status_filter)
+    return [_to_leak_report_out(r) for r in rows]
+
+
+@router.post("/api/admin/papers/{paper_id}/lock", response_model=LeakReportOut)
+def admin_manual_lock_paper(
+    paper_id: int,
+    payload: AdminManualLockRequest,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> LeakReportOut:
+    paper = db.get(Paper, paper_id)
+    if paper is None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    first_pq = db.scalar(
+        select(PaperQuestion)
+        .options(joinedload(PaperQuestion.question))
+        .where(PaperQuestion.paper_id == paper.id)
+        .order_by(PaperQuestion.position.asc())
+        .limit(1)
+    )
+    if first_pq is None:
+        raise HTTPException(status_code=409, detail="Paper has no questions to lock")
+    try:
+        report, replay, counts = leak_response_service.report_leak_and_lock(
+            db,
+            question_public_id=first_pq.question.public_id,
+            paper_public_id=paper.public_id,
+            source=leak_response_service.LeakReportSource.ADMIN_MANUAL,
+            client_request_id=payload.client_request_id,
+            reason=payload.reason,
+            reporter_user=current_admin,
+        )
+        return _to_leak_report_out(report, idempotent_replay=replay, counts=counts)
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.post("/api/admin/batch-papers/{paper_public_id}/lock", response_model=LeakReportOut)
+def admin_manual_lock_batch_paper(
+    paper_public_id: str,
+    payload: AdminManualLockRequest,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> LeakReportOut:
+    paper = db.scalar(select(Paper).where(Paper.public_id == paper_public_id))
+    if paper is None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    first_pq = db.scalar(
+        select(PaperQuestion)
+        .options(joinedload(PaperQuestion.question))
+        .where(PaperQuestion.paper_id == paper.id)
+        .order_by(PaperQuestion.position.asc())
+        .limit(1)
+    )
+    if first_pq is None:
+        raise HTTPException(status_code=409, detail="Paper has no questions to lock")
+    try:
+        report, replay, counts = leak_response_service.report_leak_and_lock(
+            db,
+            question_public_id=first_pq.question.public_id,
+            paper_public_id=paper.public_id,
+            source=leak_response_service.LeakReportSource.ADMIN_MANUAL,
+            client_request_id=payload.client_request_id,
+            reason=payload.reason,
+            reporter_user=current_admin,
+        )
+        return _to_leak_report_out(report, idempotent_replay=replay, counts=counts)
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.post(
+    "/api/admin/leak-reports/{report_public_id}/unlock-with-replacement",
+    response_model=LeakUnlockResultOut,
+)
+def admin_unlock_with_replacement(
+    report_public_id: str,
+    payload: UnlockWithReplacementRequest,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> LeakUnlockResultOut:
+    try:
+        res = leak_response_service.unlock_with_replacement(
+            db,
+            report_public_id=report_public_id,
+            replacement_question_public_id=payload.replacement_question_public_id,
+            reason=payload.reason,
+            actor=current_admin,
+        )
+        return LeakUnlockResultOut(**res)  # type: ignore[arg-type]
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.post(
+    "/api/admin/leak-reports/{report_public_id}/unlock-false-alarm",
+    response_model=LeakUnlockResultOut,
+)
+def admin_unlock_false_alarm(
+    report_public_id: str,
+    payload: UnlockFalseAlarmRequest,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> LeakUnlockResultOut:
+    try:
+        res = leak_response_service.unlock_false_alarm(
+            db,
+            report_public_id=report_public_id,
+            reason=payload.reason,
+            actor=current_admin,
+        )
+        return LeakUnlockResultOut(**res)  # type: ignore[arg-type]
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc

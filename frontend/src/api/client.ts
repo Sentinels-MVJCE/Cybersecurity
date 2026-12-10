@@ -1124,3 +1124,82 @@ export function revokeCentreDevice(
     }
   );
 }
+
+export function fetchCandidateShareConfig(): Promise<{ candidate_share_enabled: boolean }> {
+  return request<{ candidate_share_enabled: boolean }>("/api/cbt/share-config");
+}
+
+export function reportQuestionLeak(payload: {
+  question_public_id: string;
+  paper_public_id?: string;
+  source: import("./types").LeakReportSource;
+  client_request_id: string;
+  reason?: string;
+}): Promise<import("./types").LeakReportInfo> {
+  return request<import("./types").LeakReportInfo>("/api/leak-reports", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchLeakReports(
+  statusFilter?: import("./types").LeakReportStatus
+): Promise<import("./types").LeakReportInfo[]> {
+  const qs = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : "";
+  return request<import("./types").LeakReportInfo[]>(`/api/admin/leak-reports${qs}`);
+}
+
+export function manualLockPaper(
+  paperId: number,
+  reason: string,
+  clientRequestId: string
+): Promise<import("./types").LeakReportInfo> {
+  return request<import("./types").LeakReportInfo>(`/api/admin/papers/${paperId}/lock`, {
+    method: "POST",
+    body: JSON.stringify({ reason, client_request_id: clientRequestId }),
+  });
+}
+
+export function manualLockBatchPaper(
+  paperPublicId: string,
+  reason: string,
+  clientRequestId: string
+): Promise<import("./types").LeakReportInfo> {
+  return request<import("./types").LeakReportInfo>(
+    `/api/admin/batch-papers/${encodeURIComponent(paperPublicId)}/lock`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reason, client_request_id: clientRequestId }),
+    }
+  );
+}
+
+export function unlockLeakWithReplacement(
+  reportPublicId: string,
+  replacementQuestionPublicId: string,
+  reason: string
+): Promise<import("./types").LeakUnlockResult> {
+  return request<import("./types").LeakUnlockResult>(
+    `/api/admin/leak-reports/${encodeURIComponent(reportPublicId)}/unlock-with-replacement`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        replacement_question_public_id: replacementQuestionPublicId,
+        reason,
+      }),
+    }
+  );
+}
+
+export function unlockLeakFalseAlarm(
+  reportPublicId: string,
+  reason: string
+): Promise<import("./types").LeakUnlockResult> {
+  return request<import("./types").LeakUnlockResult>(
+    `/api/admin/leak-reports/${encodeURIComponent(reportPublicId)}/unlock-false-alarm`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }
+  );
+}

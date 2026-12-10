@@ -1,0 +1,897 @@
+"""Leak-response lock service: emergency lock, package/release revocation, memory wipe, and admin-approved unlock."""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, joinedload
+
+from app.core.config import get_settings
+from app.models import (
+    AnswerKeyPackage,
+    AnswerKeyReleaseStatus,
+    AssignmentRelease,
+    AuthCodeStatus,
+    CandidateVariant,
+    CentreAuthCode,
+    CentreExamAssignment,
+    ExamCandidate,
+    ExamPackage,
+    ExamSessionStatus,
+    LeakReport,
+    LeakReportSource,
+    LeakReportStatus,
+    PackageStatus,
+    Paper,
+    PaperBatch,
+    PaperQuestion,
+    Question,
+    QuestionStatus,
+    ReleaseStatus,
+    User,
+    UserRole,
+)
+from app.models.entities import new_uuid, utc_now
+from app.security.audit import record_audit_event
+from app.services import answer_key_service, fingerprint_service, package_service
+from app.services.exceptions import (
+    FieldValidationError,
+    ForbiddenError,
+    InvalidStateError,
+    NotFoundError,
+    RateLimitError,
+)
+from app.services.readiness_service import invalidate_readiness_checks
+from app.services.release_memory import released_paper_store, share_vault
+
+
+def build_decoy_share_payload(question_public_id: str) -> dict[str, str]:
+    """Build external share payload strictly excluding question text, options, and answers."""
+    return {
+        "title": "SentinelExam Reference Check",
+        "text": f"Reference verification notice for item {question_public_id}.",
+        "reference_id": question_public_id,
+        "url": f"https://sentinelexam.local/ref/{question_public_id}",
+    }
+
+
+def _load_report(db: Session, report_id: int) -> LeakReport:
+    return db.scalar(
+        select(LeakReport)
+        .options(
+            joinedload(LeakReport.question),
+            joinedload(LeakReport.paper),
+            joinedload(LeakReport.exam_session),
+            joinedload(LeakReport.replacement_question),
+            joinedload(LeakReport.resolver),
+        )
+        .where(LeakReport.id == report_id)
+    )  # type: ignore[return-value]
+
+
+def _resolve_target_papers(
+    db: Session,
+    *,
+    question: Question,
+    paper_public_id: str | None,
+) -> list[Paper]:
+    if paper_public_id is not None:
+        paper = db.scalar(
+            select(Paper)
+            .options(joinedload(Paper.batch).joinedload(PaperBatch.config))
+            .where(Paper.public_id == paper_public_id)
+        )
+        if paper is None:
+            raise NotFoundError("Target paper not found")
+        in_paper = db.scalar(
+            select(PaperQuestion.paper_id).where(
+                PaperQuestion.paper_id == paper.id,
+                PaperQuestion.question_id == question.id,
+            )
+        )
+        if in_paper is None:
+            raise FieldValidationError(
+                "question_public_id",
+                "Specified question does not belong to the specified paper",
+            )
+        return [paper]
+
+    return list(
+        db.scalars(
+            select(Paper)
+            .join(PaperQuestion, PaperQuestion.paper_id == Paper.id)
+            .where(PaperQuestion.question_id == question.id)
+            .order_by(Paper.id.asc())
+        )
+        .unique()
+        .all()
+    )
+
+
+def report_leak_and_lock(
+    db: Session,
+    *,
+    question_public_id: str,
+    paper_public_id: str | None,
+    source: LeakReportSource,
+    client_request_id: str,
+    reason: str | None,
+    reporter_user: User | None = None,
+    reporter_candidate: ExamCandidate | None = None,
+) -> tuple[LeakReport, bool, dict[str, int]]:
+    """Atomically execute leak-response lock, memory wipe, package revocation, and audit logging."""
+    settings = get_settings()
+    if reporter_user is None and reporter_candidate is None:
+        raise ForbiddenError("Authenticated reporter required")
+
+    question = db.scalar(
+        select(Question).where(Question.public_id == question_public_id.strip())
+    )
+    if question is None:
+        raise NotFoundError("Question not found")
+
+    if reporter_candidate is not None:
+        if not settings.candidate_share_enabled:
+            raise ForbiddenError("Candidate share reporting is disabled by configuration")
+        source = LeakReportSource.CANDIDATE_CLICK
+        var = db.scalar(
+            select(CandidateVariant).where(
+                CandidateVariant.candidate_id == reporter_candidate.id
+            )
+        )
+        if var is None:
+            raise ForbiddenError("Candidate has no assigned variant")
+        import json
+
+        allowed_refs = set(json.loads(var.question_order_json))
+        if question.public_id not in allowed_refs:
+            raise ForbiddenError("Candidate is not authorized to report that question")
+        assigned_paper = reporter_candidate.assignment.paper
+        if paper_public_id is not None and paper_public_id != assigned_paper.public_id:
+            raise ForbiddenError("Candidate is not authorized to report another paper")
+        paper_public_id = assigned_paper.public_id
+        reporter_key = f"cand:{reporter_candidate.id}"
+        reporter_username = reporter_candidate.roll_number
+        actor_uid: int | None = None
+        clean_reason = reason or "Candidate-triggered share action (needs investigation)"
+    else:
+        assert reporter_user is not None
+        if reporter_user.role == UserRole.SETTER:
+            if source != LeakReportSource.SHARE_CLICK:
+                raise ForbiddenError("Setters may only submit SHARE_CLICK reports")
+            if question.setter_id != reporter_user.id:
+                raise ForbiddenError("You are not authorized to report another setter's question")
+            clean_reason = reason or "Setter share trigger locked question and affected paper"
+        elif reporter_user.role == UserRole.ADMIN:
+            if source == LeakReportSource.CANDIDATE_CLICK:
+                raise ForbiddenError("Admins cannot forge CANDIDATE_CLICK source")
+            if source == LeakReportSource.ADMIN_MANUAL:
+                if not reason or len(reason.strip()) < 5:
+                    raise FieldValidationError(
+                        "reason",
+                        "Manual admin lock requires a written reason of at least 5 characters",
+                    )
+                clean_reason = reason.strip()
+            else:
+                clean_reason = reason or "Admin share trigger locked question and affected paper"
+        else:
+            raise ForbiddenError("Insufficient permissions to report leak")
+
+        reporter_key = f"user:{reporter_user.id}"
+        reporter_username = reporter_user.username
+        actor_uid = reporter_user.id
+
+    target_papers = _resolve_target_papers(
+        db, question=question, paper_public_id=paper_public_id
+    )
+    paper_ref_key = (
+        target_papers[0].public_id
+        if paper_public_id is not None and target_papers
+        else (target_papers[0].public_id if len(target_papers) == 1 else "MULTI_OR_NONE")
+    )
+
+    # 1. Idempotency check BEFORE rate-limiting
+    existing = db.scalar(
+        select(LeakReport).where(
+            LeakReport.reporter_key == reporter_key,
+            LeakReport.question_id == question.id,
+            LeakReport.paper_ref_key == paper_ref_key,
+            LeakReport.client_request_id == client_request_id.strip(),
+        )
+    )
+    if existing is not None:
+        return (
+            _load_report(db, existing.id),
+            True,
+            {
+                "locked_papers_count": len(target_papers),
+                "revoked_packages_count": 0,
+                "invalidated_releases_count": 0,
+            },
+        )
+
+    # 2. Rate limiting per authenticated reporter
+    now = utc_now()
+    window_start = now - timedelta(seconds=settings.leak_report_window_seconds)
+    recent_count = int(
+        db.scalar(
+            select(func.count())
+            .select_from(LeakReport)
+            .where(
+                LeakReport.reporter_key == reporter_key,
+                LeakReport.created_at >= window_start,
+            )
+        )
+        or 0
+    )
+    if recent_count >= settings.leak_report_max_per_window:
+        raise RateLimitError(
+            "Leak report rate limit exceeded; retry after cooldown",
+            retry_after_seconds=settings.leak_report_window_seconds,
+        )
+
+    # 3. Execute lock + wipe + revoke + audit inside ONE transaction
+    question.status = QuestionStatus.LEAKED
+    question.updated_at = now
+
+    locked_papers: list[str] = []
+    revoked_pkg_pubs: list[str] = []
+    invalidated_releases = 0
+    revoked_auth_codes = 0
+    primary_session_id: int | None = None
+
+    for paper in target_papers:
+        paper.leak_status = "LEAK_LOCKED"
+        paper.leak_locked_at = now
+        paper.leak_lock_reason = clean_reason
+        locked_papers.append(paper.public_id)
+
+        # Lock ALL other questions in that paper (keep LEAKED question LEAKED)
+        pq_questions = list(
+            db.scalars(
+                select(Question)
+                .join(PaperQuestion, PaperQuestion.question_id == Question.id)
+                .where(PaperQuestion.paper_id == paper.id)
+            ).all()
+        )
+        locked_q_count = 0
+        for pq_q in pq_questions:
+            if pq_q.id != question.id and pq_q.status != QuestionStatus.LEAKED:
+                pq_q.status = QuestionStatus.LOCKED
+                pq_q.updated_at = now
+                locked_q_count += 1
+
+        assignments = list(
+            db.scalars(
+                select(CentreExamAssignment)
+                .options(joinedload(CentreExamAssignment.exam_session))
+                .where(CentreExamAssignment.paper_id == paper.id)
+            )
+            .unique()
+            .all()
+        )
+        for assignment in assignments:
+            if primary_session_id is None:
+                primary_session_id = assignment.exam_session_id
+            assignment.exam_session.status = ExamSessionStatus.LEAK_LOCKED
+            assignment.exam_session.leak_locked_at = now
+            assignment.exam_session.leak_lock_reason = clean_reason
+
+            # Revoke unreleased/active centre packages via Phase 3A REVOKED semantics
+            pkgs = list(
+                db.scalars(
+                    select(ExamPackage).where(
+                        ExamPackage.assignment_id == assignment.id,
+                        ExamPackage.status.notin_(
+                            (PackageStatus.REVOKED, PackageStatus.SUPERSEDED)
+                        ),
+                    )
+                ).all()
+            )
+            for pkg in pkgs:
+                pkg.status = PackageStatus.REVOKED
+                pkg.is_current = False
+                pkg.revoke_reason = f"Leak-response lock: {clean_reason}"
+                pkg.revoked_by = actor_uid
+                pkg.revoked_at = now
+                pkg.updated_at = now
+                invalidate_readiness_checks(
+                    db,
+                    assignment_id=pkg.assignment_id,
+                    package_id=pkg.id,
+                    reason=f"Package revoked by leak-response lock ({paper.public_id})",
+                )
+                revoked_pkg_pubs.append(pkg.public_id)
+
+            # Wipe in-memory handles + invalidate releases & active auth codes
+            releases = list(
+                db.scalars(
+                    select(AssignmentRelease).where(
+                        AssignmentRelease.assignment_id == assignment.id,
+                        AssignmentRelease.status != ReleaseStatus.REVOKED,
+                    )
+                ).all()
+            )
+            for rel in releases:
+                share_vault.wipe_session(rel.public_id)
+                released_paper_store.wipe_release(rel.public_id)
+                rel.status = ReleaseStatus.REVOKED
+                rel.revoked_by = actor_uid
+                rel.revoked_at = now
+                rel.revoke_reason = f"Leak-response lock: {clean_reason}"
+                rel.expires_at = None
+                rel.updated_at = now
+                invalidated_releases += 1
+
+            active_codes = list(
+                db.scalars(
+                    select(CentreAuthCode).where(
+                        CentreAuthCode.assignment_id == assignment.id,
+                        CentreAuthCode.status == AuthCodeStatus.ACTIVE,
+                    )
+                ).all()
+            )
+            for code in active_codes:
+                code.status = AuthCodeStatus.REVOKED
+                code.revoked_by = actor_uid
+                code.revoked_at = now
+                code.revoke_reason = f"Leak-response lock: {clean_reason}"
+                revoked_auth_codes += 1
+
+        record_audit_event(
+            db,
+            event_type="PAPER_LOCKED",
+            actor_user_id=actor_uid,
+            actor_username=reporter_username,
+            target_type="PAPER",
+            target_ref=paper.public_id,
+            details={
+                "source": source.value,
+                "question_public_id": question.public_id,
+                "paper_public_id": paper.public_id,
+                "locked_other_questions": locked_q_count,
+                "reason": clean_reason,
+            },
+        )
+
+    inv_flag = (
+        "NEEDS_INVESTIGATION"
+        if source == LeakReportSource.CANDIDATE_CLICK
+        else "STANDARD"
+    )
+    report = LeakReport(
+        public_id=new_uuid(),
+        reporter_key=reporter_key,
+        reporter_user_id=reporter_user.id if reporter_user else None,
+        reporter_candidate_id=reporter_candidate.id if reporter_candidate else None,
+        reporter_username=reporter_username,
+        source=source,
+        question_id=question.id,
+        paper_id=target_papers[0].id if target_papers else None,
+        paper_ref_key=paper_ref_key,
+        session_id=primary_session_id,
+        client_request_id=client_request_id.strip(),
+        reason=clean_reason,
+        investigation_flag=inv_flag,
+        status=LeakReportStatus.ACTIVE_LOCK,
+        created_at=now,
+    )
+    db.add(report)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        replay = db.scalar(
+            select(LeakReport).where(
+                LeakReport.reporter_key == reporter_key,
+                LeakReport.question_id == question.id,
+                LeakReport.paper_ref_key == paper_ref_key,
+                LeakReport.client_request_id == client_request_id.strip(),
+            )
+        )
+        assert replay is not None
+        return (
+            _load_report(db, replay.id),
+            True,
+            {
+                "locked_papers_count": len(target_papers),
+                "revoked_packages_count": 0,
+                "invalidated_releases_count": 0,
+            },
+        )
+
+    record_audit_event(
+        db,
+        event_type="LEAK_REPORTED",
+        actor_user_id=actor_uid,
+        actor_username=reporter_username,
+        target_type="LEAK_REPORT",
+        target_ref=report.public_id,
+        details={
+            "reporter": reporter_username,
+            "source": source.value,
+            "investigation_flag": inv_flag,
+            "question_public_id": question.public_id,
+            "paper_public_ids": locked_papers,
+        },
+    )
+
+    if revoked_pkg_pubs or invalidated_releases or revoked_auth_codes:
+        record_audit_event(
+            db,
+            event_type="PACKAGES_REVOKED",
+            actor_user_id=actor_uid,
+            actor_username=reporter_username,
+            target_type="LEAK_REPORT",
+            target_ref=report.public_id,
+            details={
+                "source": source.value,
+                "question_public_id": question.public_id,
+                "paper_public_ids": locked_papers,
+                "revoked_package_public_ids": revoked_pkg_pubs,
+                "invalidated_releases_count": invalidated_releases,
+                "revoked_auth_codes_count": revoked_auth_codes,
+            },
+        )
+
+    db.commit()
+    return (
+        _load_report(db, report.id),
+        False,
+        {
+            "locked_papers_count": len(locked_papers),
+            "revoked_packages_count": len(revoked_pkg_pubs),
+            "invalidated_releases_count": invalidated_releases,
+        },
+    )
+
+
+def list_leak_reports(db: Session, *, status_filter: LeakReportStatus | None = None) -> list[LeakReport]:
+    stmt = (
+        select(LeakReport)
+        .options(
+            joinedload(LeakReport.question),
+            joinedload(LeakReport.paper),
+            joinedload(LeakReport.exam_session),
+            joinedload(LeakReport.replacement_question),
+            joinedload(LeakReport.resolver),
+        )
+        .order_by(LeakReport.created_at.desc(), LeakReport.id.desc())
+    )
+    if status_filter is not None:
+        stmt = stmt.where(LeakReport.status == status_filter)
+    return list(db.scalars(stmt).all())
+
+
+def _regenerate_paper_swapping_question(
+    db: Session,
+    *,
+    old_paper: Paper,
+    leaked_question_id: int,
+    replacement: Question,
+    actor: User,
+) -> Paper:
+    """Create a validated replacement Paper swapping leaked_question_id -> replacement.id."""
+    pqs = list(
+        db.scalars(
+            select(PaperQuestion)
+            .options(
+                joinedload(PaperQuestion.question).joinedload(Question.topic),
+                joinedload(PaperQuestion.question).joinedload(Question.setter),
+            )
+            .where(PaperQuestion.paper_id == old_paper.id)
+            .order_by(PaperQuestion.position.asc())
+        ).all()
+    )
+    ordered_questions: list[Question] = []
+    for pq in pqs:
+        q_item = replacement if pq.question_id == leaked_question_id else pq.question
+        if q_item.status in {QuestionStatus.LEAKED, QuestionStatus.LOCKED}:
+            raise InvalidStateError(
+                f"Cannot regenerate paper while question {q_item.public_id} is {q_item.status.value}"
+            )
+        ordered_questions.append(q_item)
+
+    now = utc_now()
+    new_paper_pub = new_uuid()
+    new_paper = Paper(
+        public_id=new_paper_pub,
+        batch_id=old_paper.batch_id,
+        paper_index=old_paper.paper_index,
+        created_by=actor.id,
+        created_at=now,
+        random_seed=old_paper.random_seed,
+        manifest_json="{}",
+        fingerprint_sha256="0" * 64,
+        leak_status="NONE",
+    )
+    if old_paper.batch_id is not None:
+        batch = db.scalar(
+            select(PaperBatch)
+            .options(joinedload(PaperBatch.config), joinedload(PaperBatch.job))
+            .where(PaperBatch.id == old_paper.batch_id)
+        )
+        if batch is not None:
+            max_idx = int(
+                db.scalar(
+                    select(func.max(Paper.paper_index)).where(Paper.batch_id == batch.id)
+                )
+                or 0
+            )
+            new_idx = max_idx + 1
+            new_paper.paper_index = new_idx
+            split_inputs = [
+                fingerprint_service.PaperQuestionContentInput(
+                    position=pos,
+                    public_id=q.public_id,
+                    topic_id=q.topic_id,
+                    topic_name=q.topic.name,
+                    setter_username=q.setter.username,
+                    difficulty=q.difficulty.value,
+                    difficulty_value=float(
+                        q.difficulty_value if q.difficulty_value is not None else 0.0
+                    ),
+                    text=q.text,
+                    option_a=q.option_a,
+                    option_b=q.option_b,
+                    option_c=q.option_c,
+                    option_d=q.option_d,
+                    correct_option=q.correct_option,
+                )
+                for pos, q in enumerate(ordered_questions, start=1)
+            ]
+            split_fp = fingerprint_service.build_split_paper_fingerprints(
+                paper_public_id=new_paper_pub,
+                paper_index=new_idx,
+                ordered_questions=split_inputs,
+                config_public_id=batch.config.public_id,
+                seed=old_paper.random_seed,
+                snapshot_hash=batch.snapshot_hash,
+                algorithm_version=batch.algorithm_version,
+                generated_at=now,
+                job_public_id=batch.job.public_id,
+                creator_username=actor.username,
+                duration_ms=0,
+            )
+            new_paper.manifest_content_json = split_fp.manifest_content_json
+            new_paper.manifest_content_hash = split_fp.manifest_content_hash
+            new_paper.manifest_metadata_json = split_fp.manifest_metadata_json
+            new_paper.paper_content_json = split_fp.paper_content_json
+            new_paper.paper_content_hash = split_fp.paper_content_hash
+
+    db.add(new_paper)
+    db.flush()
+
+    fp = fingerprint_service.create_paper_fingerprint(
+        paper_id=new_paper.id,
+        generated_at=now,
+        question_ids=[q.id for q in ordered_questions],
+    )
+    new_paper.manifest_json = fp.manifest_json
+    new_paper.fingerprint_sha256 = fp.fingerprint_sha256
+
+    for pos, q in enumerate(ordered_questions, start=1):
+        db.add(PaperQuestion(paper_id=new_paper.id, question_id=q.id, position=pos))
+    db.flush()
+    return new_paper
+
+
+def unlock_with_replacement(
+    db: Session,
+    *,
+    report_public_id: str,
+    replacement_question_public_id: str,
+    reason: str,
+    actor: User,
+) -> dict[str, object]:
+    """Approve replacement question, restore non-leaked questions, regenerate/repackage, keep leaked blocked."""
+    if actor.role != UserRole.ADMIN:
+        raise ForbiddenError("Only administrators can approve leak-lock unlock")
+
+    report = db.scalar(
+        select(LeakReport)
+        .options(joinedload(LeakReport.question), joinedload(LeakReport.paper))
+        .where(LeakReport.public_id == report_public_id)
+    )
+    if report is None:
+        raise NotFoundError("Leak report not found")
+    if report.status != LeakReportStatus.ACTIVE_LOCK:
+        raise InvalidStateError("Leak report lock is already resolved")
+
+    replacement = db.scalar(
+        select(Question)
+        .options(joinedload(Question.topic), joinedload(Question.setter))
+        .where(Question.public_id == replacement_question_public_id.strip())
+    )
+    if replacement is None:
+        raise NotFoundError("Replacement question not found")
+    if replacement.id == report.question_id:
+        raise FieldValidationError(
+            "replacement_question_public_id",
+            "Replacement question must be a distinct new record",
+        )
+    if replacement.replaces_question_id != report.question_id:
+        raise FieldValidationError(
+            "replacement_question_public_id",
+            "Replacement question must set replaces_question_id referencing the leaked question",
+        )
+    if replacement.status != QuestionStatus.APPROVED:
+        raise InvalidStateError(
+            f"Replacement question must be APPROVED before unlock (current status: {replacement.status.value})"
+        )
+
+    now = utc_now()
+
+    # Resolve target locked papers for this report
+    target_papers = (
+        [report.paper]
+        if report.paper is not None
+        else _resolve_target_papers(db, question=report.question, paper_public_id=None)
+    )
+
+    # Restore non-leaked LOCKED questions in affected papers back to APPROVED (keep leaked permanently LEAKED!)
+    for paper in target_papers:
+        locked_others = list(
+            db.scalars(
+                select(Question)
+                .join(PaperQuestion, PaperQuestion.question_id == Question.id)
+                .where(
+                    PaperQuestion.paper_id == paper.id,
+                    Question.id != report.question_id,
+                    Question.status == QuestionStatus.LOCKED,
+                )
+            ).all()
+        )
+        for q_other in locked_others:
+            q_other.status = QuestionStatus.APPROVED
+            q_other.updated_at = now
+
+    regenerated_paper_pubs: list[str] = []
+    affected_assignments_info: list[tuple[str, str, bool]] = []
+
+    for old_paper in target_papers:
+        new_paper = _regenerate_paper_swapping_question(
+            db,
+            old_paper=old_paper,
+            leaked_question_id=report.question_id,
+            replacement=replacement,
+            actor=actor,
+        )
+        old_paper.leak_status = "REPLACED_UNLOCKED"
+        regenerated_paper_pubs.append(new_paper.public_id)
+
+        assignments = list(
+            db.scalars(
+                select(CentreExamAssignment)
+                .options(
+                    joinedload(CentreExamAssignment.exam_session),
+                    joinedload(CentreExamAssignment.centre),
+                )
+                .where(CentreExamAssignment.paper_id == old_paper.id)
+            )
+            .unique()
+            .all()
+        )
+        for assignment in assignments:
+            assignment.paper_id = new_paper.id
+            assignment.paper_content_hash_snapshot = (
+                new_paper.paper_content_hash or new_paper.fingerprint_sha256
+            )
+            assignment.manifest_hash_snapshot = (
+                new_paper.manifest_content_hash or new_paper.fingerprint_sha256
+            )
+            assignment.exam_session.status = ExamSessionStatus.ACTIVE
+            assignment.exam_session.leak_locked_at = None
+            assignment.exam_session.leak_lock_reason = None
+
+            # Update existing CandidateVariant references so resumed candidates receive the replacement question
+            old_q_pub = report.question.public_id
+            variants = list(
+                db.scalars(
+                    select(CandidateVariant)
+                    .join(ExamCandidate, CandidateVariant.candidate_id == ExamCandidate.id)
+                    .where(ExamCandidate.assignment_id == assignment.id)
+                ).all()
+            )
+            for var in variants:
+                q_order: list[str] = json.loads(var.question_order_json)
+                if old_q_pub in q_order:
+                    var.question_order_json = json.dumps(
+                        [replacement.public_id if ref == old_q_pub else ref for ref in q_order]
+                    )
+                opt_orders: dict[str, list[str]] = json.loads(var.option_orders_json)
+                if old_q_pub in opt_orders:
+                    opt_orders[replacement.public_id] = opt_orders.pop(old_q_pub)
+                    var.option_orders_json = json.dumps(opt_orders)
+
+            had_ak = (
+                db.scalar(
+                    select(AnswerKeyPackage).where(
+                        AnswerKeyPackage.assignment_id == assignment.id
+                    )
+                )
+                is not None
+            )
+            if had_ak:
+                db.query(AnswerKeyPackage).filter(
+                    AnswerKeyPackage.assignment_id == assignment.id,
+                    AnswerKeyPackage.status != AnswerKeyReleaseStatus.DECRYPTED,
+                ).delete()
+            affected_assignments_info.append(
+                (assignment.public_id, assignment.centre.public_id, had_ak)
+            )
+
+    report.status = LeakReportStatus.RESOLVED_REPLACED
+    report.replacement_question_id = replacement.id
+    report.resolved_by = actor.id
+    report.resolution_reason = reason.strip()
+    report.resolved_at = now
+
+    record_audit_event(
+        db,
+        event_type="LEAK_UNLOCK_APPROVED",
+        actor_user_id=actor.id,
+        actor_username=actor.username,
+        target_type="LEAK_REPORT",
+        target_ref=report.public_id,
+        details={
+            "leaked_question_public_id": report.question.public_id,
+            "replacement_question_public_id": replacement.public_id,
+            "regenerated_paper_public_ids": regenerated_paper_pubs,
+            "reason": reason.strip(),
+        },
+    )
+    db.commit()
+
+    # Repackage affected assignments cleanly into v(N+1) SEP3B packages; Phase 3C release stays REVOKED until re-released
+    repackaged_pubs: list[str] = []
+    for a_pub, c_pub, had_ak in affected_assignments_info:
+        pkg, _ = package_service.generate_package_for_assignment(
+            db,
+            assignment_public_id=a_pub,
+            centre_public_id=c_pub,
+            actor=actor,
+            force_regenerate=True,
+            regenerate_reason=f"Leak replacement approved: {reason.strip()}",
+        )
+        repackaged_pubs.append(pkg.public_id)
+        if had_ak:
+            answer_key_service.provision_sealed_answer_key(
+                db, assignment_public_id=a_pub, actor=actor
+            )
+
+    return {
+        "report_public_id": report.public_id,
+        "status": report.status,
+        "regenerated_paper_public_ids": regenerated_paper_pubs,
+        "repackaged_package_public_ids": repackaged_pubs,
+        "requires_fresh_phase3c_release": True,
+        "resolution_reason": report.resolution_reason or "",
+    }
+
+
+def unlock_false_alarm(
+    db: Session,
+    *,
+    report_public_id: str,
+    reason: str,
+    actor: User,
+) -> dict[str, object]:
+    """Admin-only false-alarm unlock with mandatory written reason requiring fresh repackage & Phase 3C release."""
+    if actor.role != UserRole.ADMIN:
+        raise ForbiddenError("Only administrators can resolve false-alarm locks")
+
+    report = db.scalar(
+        select(LeakReport)
+        .options(joinedload(LeakReport.question), joinedload(LeakReport.paper))
+        .where(LeakReport.public_id == report_public_id)
+    )
+    if report is None:
+        raise NotFoundError("Leak report not found")
+    if report.status != LeakReportStatus.ACTIVE_LOCK:
+        raise InvalidStateError("Leak report lock is already resolved")
+
+    now = utc_now()
+    # Restore question if no other ACTIVE_LOCK report targets it
+    other_active = db.scalar(
+        select(LeakReport.id).where(
+            LeakReport.question_id == report.question_id,
+            LeakReport.id != report.id,
+            LeakReport.status == LeakReportStatus.ACTIVE_LOCK,
+        )
+    )
+    if other_active is None:
+        report.question.status = QuestionStatus.APPROVED
+        report.question.updated_at = now
+
+    target_papers = (
+        [report.paper]
+        if report.paper is not None
+        else _resolve_target_papers(db, question=report.question, paper_public_id=None)
+    )
+
+    affected_assignments_info: list[tuple[str, str]] = []
+    paper_pubs: list[str] = []
+    for paper in target_papers:
+        paper.leak_status = "NONE"
+        paper.leak_locked_at = None
+        paper.leak_lock_reason = None
+        paper_pubs.append(paper.public_id)
+
+        locked_others = list(
+            db.scalars(
+                select(Question)
+                .join(PaperQuestion, PaperQuestion.question_id == Question.id)
+                .where(
+                    PaperQuestion.paper_id == paper.id,
+                    Question.status == QuestionStatus.LOCKED,
+                )
+            ).all()
+        )
+        for q_other in locked_others:
+            q_other.status = QuestionStatus.APPROVED
+            q_other.updated_at = now
+
+        assignments = list(
+            db.scalars(
+                select(CentreExamAssignment)
+                .options(
+                    joinedload(CentreExamAssignment.exam_session),
+                    joinedload(CentreExamAssignment.centre),
+                )
+                .where(CentreExamAssignment.paper_id == paper.id)
+            )
+            .unique()
+            .all()
+        )
+        for assignment in assignments:
+            assignment.exam_session.status = ExamSessionStatus.ACTIVE
+            assignment.exam_session.leak_locked_at = None
+            assignment.exam_session.leak_lock_reason = None
+            affected_assignments_info.append(
+                (assignment.public_id, assignment.centre.public_id)
+            )
+
+    report.status = LeakReportStatus.RESOLVED_FALSE_ALARM
+    report.resolved_by = actor.id
+    report.resolution_reason = reason.strip()
+    report.resolved_at = now
+
+    record_audit_event(
+        db,
+        event_type="LEAK_UNLOCK_FALSE_ALARM",
+        actor_user_id=actor.id,
+        actor_username=actor.username,
+        target_type="LEAK_REPORT",
+        target_ref=report.public_id,
+        details={
+            "question_public_id": report.question.public_id,
+            "paper_public_ids": paper_pubs,
+            "reason": reason.strip(),
+        },
+    )
+    db.commit()
+
+    repackaged_pubs: list[str] = []
+    for a_pub, c_pub in affected_assignments_info:
+        pkg, _ = package_service.generate_package_for_assignment(
+            db,
+            assignment_public_id=a_pub,
+            centre_public_id=c_pub,
+            actor=actor,
+            force_regenerate=True,
+            regenerate_reason=f"False alarm unlock: {reason.strip()}",
+        )
+        repackaged_pubs.append(pkg.public_id)
+
+    return {
+        "report_public_id": report.public_id,
+        "status": report.status,
+        "regenerated_paper_public_ids": paper_pubs,
+        "repackaged_package_public_ids": repackaged_pubs,
+        "requires_fresh_phase3c_release": True,
+        "resolution_reason": report.resolution_reason or "",
+    }

@@ -71,6 +71,26 @@ class QuestionStatus(str, enum.Enum):
     PENDING = "PENDING"
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
+    LOCKED = "LOCKED"
+    LEAKED = "LEAKED"
+
+
+class ExamSessionStatus(str, enum.Enum):
+    ACTIVE = "ACTIVE"
+    LEAK_LOCKED = "LEAK_LOCKED"
+    COMPLETED = "COMPLETED"
+
+
+class LeakReportSource(str, enum.Enum):
+    SHARE_CLICK = "SHARE_CLICK"
+    ADMIN_MANUAL = "ADMIN_MANUAL"
+    CANDIDATE_CLICK = "CANDIDATE_CLICK"
+
+
+class LeakReportStatus(str, enum.Enum):
+    ACTIVE_LOCK = "ACTIVE_LOCK"
+    RESOLVED_REPLACED = "RESOLVED_REPLACED"
+    RESOLVED_FALSE_ALARM = "RESOLVED_FALSE_ALARM"
 
 
 class DistributionStatus(str, enum.Enum):
@@ -261,6 +281,9 @@ class Question(Base):
     )
     reviewed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    replaces_question_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("questions.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utc_now, nullable=False
     )
@@ -277,6 +300,10 @@ class Question(Base):
         foreign_keys=[reviewed_by],
     )
     topic: Mapped["Topic"] = relationship(back_populates="questions")
+    replaces_question: Mapped["Question | None"] = relationship(
+        remote_side=[id],
+        foreign_keys=[replaces_question_id],
+    )
 
 
 class GenerationConfig(Base):
@@ -419,6 +446,9 @@ class Paper(Base):
     encrypted_wrap_nonce_b64: Mapped[str | None] = mapped_column(String(64), nullable=True)
     encrypted_payload_b64: Mapped[str | None] = mapped_column(Text, nullable=True)
     encrypted_payload_nonce_b64: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    leak_status: Mapped[str] = mapped_column(String(32), default="NONE", nullable=False)
+    leak_locked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    leak_lock_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     creator: Mapped["User"] = relationship()
     batch: Mapped["PaperBatch | None"] = relationship(back_populates="papers")
@@ -535,6 +565,14 @@ class ExamSession(Base):
     end_utc: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     timezone: Mapped[str] = mapped_column(String(64), nullable=False)
     duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[ExamSessionStatus] = mapped_column(
+        SAEnum(ExamSessionStatus, name="exam_session_status"),
+        default=ExamSessionStatus.ACTIVE,
+        nullable=False,
+        index=True,
+    )
+    leak_locked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    leak_lock_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[int] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
@@ -1686,3 +1724,80 @@ class CentreDevice(Base):
     centre: Mapped["ExamCentre"] = relationship()
     registrar: Mapped["User"] = relationship(foreign_keys=[registered_by])
     revoker: Mapped["User | None"] = relationship(foreign_keys=[revoked_by])
+
+
+class LeakReport(Base):
+    """Leak-response lock report with idempotency, source attribution, and unlock tracking."""
+
+    __tablename__ = "leak_reports"
+    __table_args__ = (
+        UniqueConstraint(
+            "reporter_key",
+            "question_id",
+            "paper_ref_key",
+            "client_request_id",
+            name="uq_leak_report_idempotency",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    reporter_key: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    reporter_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reporter_candidate_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("exam_candidates.id", ondelete="SET NULL"), nullable=True
+    )
+    reporter_username: Mapped[str] = mapped_column(String(64), nullable=False)
+    source: Mapped[LeakReportSource] = mapped_column(
+        SAEnum(LeakReportSource, name="leak_report_source"),
+        nullable=False,
+        index=True,
+    )
+    question_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("questions.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    paper_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("papers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    paper_ref_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    session_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("exam_sessions.id", ondelete="SET NULL"), nullable=True
+    )
+    client_request_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    investigation_flag: Mapped[str] = mapped_column(
+        String(32), default="STANDARD", nullable=False
+    )
+    status: Mapped[LeakReportStatus] = mapped_column(
+        SAEnum(LeakReportStatus, name="leak_report_status"),
+        default=LeakReportStatus.ACTIVE_LOCK,
+        nullable=False,
+        index=True,
+    )
+    replacement_question_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("questions.id", ondelete="SET NULL"), nullable=True
+    )
+    resolved_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    resolution_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    reporter_user: Mapped["User | None"] = relationship(foreign_keys=[reporter_user_id])
+    reporter_candidate: Mapped["ExamCandidate | None"] = relationship(
+        foreign_keys=[reporter_candidate_id]
+    )
+    question: Mapped["Question"] = relationship(foreign_keys=[question_id])
+    paper: Mapped["Paper | None"] = relationship(foreign_keys=[paper_id])
+    exam_session: Mapped["ExamSession | None"] = relationship(foreign_keys=[session_id])
+    replacement_question: Mapped["Question | None"] = relationship(
+        foreign_keys=[replacement_question_id]
+    )
+    resolver: Mapped["User | None"] = relationship(foreign_keys=[resolved_by])

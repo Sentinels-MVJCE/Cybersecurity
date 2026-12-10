@@ -15,6 +15,7 @@ import type {
   SetterSummary,
   Topic,
 } from "../api/types";
+import { QuestionShareAction } from "../components/QuestionShareAction";
 import { StatusBadge } from "../components/StatusBadge";
 
 export function QuestionBankPage() {
@@ -44,8 +45,8 @@ export function QuestionBankPage() {
       });
   }, []);
 
-  const loadQuestions = useCallback(async () => {
-    setLoading(true);
+  const loadQuestions = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setError(null);
     try {
       const res = await fetchAdminQuestions({
@@ -59,7 +60,7 @@ export function QuestionBankPage() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to fetch questions");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [page, setterFilter, statusFilter, topicFilter]);
 
@@ -281,6 +282,8 @@ export function QuestionBankPage() {
               <option value="PENDING">PENDING</option>
               <option value="APPROVED">APPROVED</option>
               <option value="REJECTED">REJECTED</option>
+              <option value="LOCKED">LOCKED</option>
+              <option value="LEAKED">LEAKED</option>
             </select>
           </div>
 
@@ -331,13 +334,20 @@ export function QuestionBankPage() {
                         <StatusBadge status={q.status} />
                       </td>
                       <td>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-primary"
-                          onClick={() => void handleInspect(q.id)}
-                        >
-                          Inspect / Review
-                        </button>
+                        <div className="actions-row">
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            onClick={() => void handleInspect(q.id)}
+                          >
+                            Inspect / Review
+                          </button>
+                          <QuestionShareAction
+                            questionPublicId={q.public_id}
+                            source="SHARE_CLICK"
+                            onLocked={() => void loadQuestions(true)}
+                          />
+                        </div>
                       </td>
                     </tr>
                   ))}

@@ -1,6 +1,8 @@
 export type UserRole = "SETTER" | "ADMIN";
 export type Difficulty = "EASY" | "MEDIUM" | "HARD";
-export type QuestionStatus = "PENDING" | "APPROVED" | "REJECTED";
+export type QuestionStatus = "PENDING" | "APPROVED" | "REJECTED" | "LOCKED" | "LEAKED";
+export type LeakReportSource = "SHARE_CLICK" | "ADMIN_MANUAL" | "CANDIDATE_CLICK";
+export type LeakReportStatus = "ACTIVE_LOCK" | "RESOLVED_REPLACED" | "RESOLVED_FALSE_ALARM";
 export type CorrectOption = "A" | "B" | "C" | "D";
 export type DistributionStatus = "SEALED" | "RELEASED" | "REVOKED";
 export type KeySessionStatus = "OPEN" | "AUTHORIZED" | "RELEASED" | "EXPIRED";
@@ -53,6 +55,7 @@ export interface SetterQuestion {
   correct_option: CorrectOption;
   status: QuestionStatus;
   rejection_reason: string | null;
+  replaces_question_public_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -83,6 +86,8 @@ export interface Question {
   reviewer_username: string | null;
   reviewed_at: string | null;
   rejection_reason: string | null;
+  replaces_question_id?: number | null;
+  replaces_question_public_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -104,6 +109,7 @@ export interface QuestionPayload {
   option_c: string;
   option_d: string;
   correct_option: CorrectOption;
+  replaces_question_public_id?: string;
 }
 
 export interface PaperQuestionItem {
@@ -994,4 +1000,43 @@ export interface CentreDevice {
 export interface CentreDeviceEnrolled extends CentreDevice {
   enrolment_token: string;
   one_time_notice: string;
+}
+
+export interface DecoySharePayload {
+  title: string;
+  text: string;
+  reference_id: string;
+  url: string;
+}
+
+export interface LeakReportInfo {
+  public_id: string;
+  source: LeakReportSource;
+  reporter_username: string;
+  question_public_id: string;
+  paper_public_id: string | null;
+  session_public_id: string | null;
+  client_request_id: string;
+  reason: string;
+  investigation_flag: string;
+  status: LeakReportStatus;
+  replacement_question_public_id: string | null;
+  resolved_by_username: string | null;
+  resolution_reason: string | null;
+  resolved_at: string | null;
+  created_at: string;
+  idempotent_replay: boolean;
+  locked_papers_count: number;
+  revoked_packages_count: number;
+  invalidated_releases_count: number;
+  decoy_share?: DecoySharePayload | null;
+}
+
+export interface LeakUnlockResult {
+  report_public_id: string;
+  status: LeakReportStatus;
+  regenerated_paper_public_ids: string[];
+  repackaged_package_public_ids: string[];
+  requires_fresh_phase3c_release: boolean;
+  resolution_reason: string;
 }

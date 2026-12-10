@@ -75,6 +75,7 @@ from app.services.exceptions import (
     InsufficientQuestionPoolError,
     InvalidGenerationConfigError,
     InvalidStateError,
+    LockedError,
     NotFoundError,
     PaperAssignmentValidationError,
     RateLimitError,
@@ -97,6 +98,9 @@ def to_setter_question_out(question: Question) -> SetterQuestionOut:
         correct_option=question.correct_option,
         status=question.status,
         rejection_reason=question.rejection_reason,
+        replaces_question_public_id=(
+            question.replaces_question.public_id if question.replaces_question else None
+        ),
         created_at=question.created_at,
         updated_at=question.updated_at,
     )
@@ -122,6 +126,10 @@ def to_question_out(question: Question) -> QuestionOut:
         reviewer_username=question.reviewer.username if question.reviewer else None,
         reviewed_at=question.reviewed_at,
         rejection_reason=question.rejection_reason,
+        replaces_question_id=question.replaces_question_id,
+        replaces_question_public_id=(
+            question.replaces_question.public_id if question.replaces_question else None
+        ),
         created_at=question.created_at,
         updated_at=question.updated_at,
     )
@@ -531,6 +539,8 @@ def handle_service_error(exc: ServiceError) -> HTTPException:
         return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     if isinstance(exc, ForbiddenError):
         return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    if isinstance(exc, LockedError):
+        return HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc))
     if isinstance(exc, (DuplicateQuestionError, DuplicateResourceError, InvalidStateError)):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, InsufficientQuestionPoolError):

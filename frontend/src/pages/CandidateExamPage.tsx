@@ -4,6 +4,7 @@ import {
   ApiError,
   candidateLogout,
   fetchCandidateQuestion,
+  fetchCandidateShareConfig,
   fetchCandidateState,
   saveCandidateAnswer,
   submitCandidateExam,
@@ -13,6 +14,7 @@ import type {
   CandidateQuestion,
   CandidateSubmitResponse,
 } from "../api/types";
+import { QuestionShareAction } from "../components/QuestionShareAction";
 
 function makeReqId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -42,6 +44,7 @@ export function CandidateExamPage() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [candidateShareEnabled, setCandidateShareEnabled] = useState(false);
   const revMapRef = useRef<Record<string, number>>({});
 
   const loadQuestion = useCallback(async (idx: number) => {
@@ -64,7 +67,11 @@ export function CandidateExamPage() {
     void (async () => {
       setLoading(true);
       try {
-        const st = await fetchCandidateState();
+        const [st, shareCfg] = await Promise.all([
+          fetchCandidateState(),
+          fetchCandidateShareConfig().catch(() => ({ candidate_share_enabled: false })),
+        ]);
+        setCandidateShareEnabled(Boolean(shareCfg.candidate_share_enabled));
         setExamState(st);
         setDisplayRemaining(st.remaining_seconds);
         revMapRef.current = { ...st.current_revisions };
@@ -242,6 +249,16 @@ export function CandidateExamPage() {
                   Question {question.question_index + 1} of {question.total_questions} (
                   {question.topic_name})
                 </h3>
+                {candidateShareEnabled && (
+                  <QuestionShareAction
+                    questionPublicId={question.question_ref}
+                    paperPublicId={undefined}
+                    source="CANDIDATE_CLICK"
+                    onLocked={() =>
+                      setError("Paper locked pending leak-response review. Your saved answers are preserved.")
+                    }
+                  />
+                )}
               </div>
 
               <p style={{ fontSize: "1.05rem", marginBottom: "16px" }}>{question.text}</p>

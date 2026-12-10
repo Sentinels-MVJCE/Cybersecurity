@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ApiError, fetchPaperDetail, verifyPaper } from "../api/client";
+import {
+  ApiError,
+  fetchPaperDetail,
+  manualLockPaper,
+  verifyPaper,
+} from "../api/client";
 import type { PaperDetail, PaperVerifyResult } from "../api/types";
 import { IntegrityBadge } from "../components/StatusBadge";
 
@@ -10,6 +15,10 @@ export function PaperDetailsPage() {
   const [verification, setVerification] = useState<PaperVerifyResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [verifying, setVerifying] = useState(false);
+  const [lockOpen, setLockOpen] = useState(false);
+  const [lockReason, setLockReason] = useState("");
+  const [lockBusy, setLockBusy] = useState(false);
+  const [lockNotice, setLockNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -49,6 +58,26 @@ export function PaperDetailsPage() {
     }
   };
 
+  const handleManualLock = async () => {
+    if (!paper || lockReason.trim().length < 5) {
+      setError("Manual paper lock requires a written reason of at least 5 characters.");
+      return;
+    }
+    setLockBusy(true);
+    setError(null);
+    setLockNotice(null);
+    try {
+      await manualLockPaper(paper.id, lockReason.trim(), `manual-${Date.now()}`);
+      setLockOpen(false);
+      setLockReason("");
+      setLockNotice("Paper locked, memory handle wiped, and centre packages revoked.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to lock paper");
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
   return (
     <div>
       <div className="page-header">
@@ -70,8 +99,46 @@ export function PaperDetailsPage() {
           >
             {verifying ? "Verifying..." : "Verify Fingerprint"}
           </button>
+          <button
+            type="button"
+            className="btn btn-danger"
+            disabled={!paper}
+            onClick={() => setLockOpen((v) => !v)}
+          >
+            Lock paper
+          </button>
         </div>
       </div>
+
+      {lockNotice && (
+        <div className="alert alert-success" role="status">
+          {lockNotice}
+        </div>
+      )}
+
+      {lockOpen && (
+        <div className="panel security-zone">
+          <h3 className="panel-title">Manual Admin Lock — Written Reason Required</h3>
+          <div className="filter-bar">
+            <input
+              aria-label="Manual lock reason"
+              className="input"
+              style={{ flex: 1 }}
+              value={lockReason}
+              onChange={(e) => setLockReason(e.target.value)}
+              placeholder="Mandatory written reason for locking this paper..."
+            />
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={lockBusy}
+              onClick={() => void handleManualLock()}
+            >
+              {lockBusy ? "Locking..." : "Confirm Lock Paper"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="alert alert-error" role="alert">

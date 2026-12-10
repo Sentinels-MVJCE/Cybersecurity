@@ -27,6 +27,10 @@ class InvalidStateError(ServiceError):
     """Action is invalid for the entity's current lifecycle state."""
 
 
+class LockedError(ServiceError):
+    """Resource is locked (e.g., exam paper/session placed under leak-response lock)."""
+
+
 class InsufficientQuestionPoolError(ServiceError):
     """Not enough eligible questions exist to satisfy generation constraints."""
 

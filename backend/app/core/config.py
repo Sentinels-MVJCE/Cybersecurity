@@ -84,6 +84,9 @@ class Settings:
     admin_allowed_hosts: tuple[str, ...] = ("127.0.0.1", "::1", "localhost", "testclient")
     ssl_certfile: str = ""
     ssl_keyfile: str = ""
+    candidate_share_enabled: bool = False
+    leak_report_max_per_window: int = 5
+    leak_report_window_seconds: int = 300
 
 
 @dataclass(frozen=True)
@@ -205,6 +208,15 @@ def get_settings() -> Settings:
     )
     ssl_certfile = os.getenv("SSL_CERTFILE", "").strip()
     ssl_keyfile = os.getenv("SSL_KEYFILE", "").strip()
+    candidate_share_enabled = _parse_bool(
+        os.getenv("CANDIDATE_SHARE_ENABLED"), default=False
+    )
+    leak_report_max_per_window = max(
+        1, int(os.getenv("LEAK_REPORT_MAX_PER_WINDOW", "5"))
+    )
+    leak_report_window_seconds = max(
+        10, int(os.getenv("LEAK_REPORT_WINDOW_SECONDS", "300"))
+    )
 
     return Settings(
         database_url=database_url,
@@ -246,6 +258,9 @@ def get_settings() -> Settings:
         admin_allowed_hosts=admin_allowed_hosts,
         ssl_certfile=ssl_certfile,
         ssl_keyfile=ssl_keyfile,
+        candidate_share_enabled=candidate_share_enabled,
+        leak_report_max_per_window=leak_report_max_per_window,
+        leak_report_window_seconds=leak_report_window_seconds,
     )
 
 

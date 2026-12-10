@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ApiError, fetchMyQuestions } from "../api/client";
 import type { PaginatedSetterQuestions, SetterQuestion } from "../api/types";
+import { QuestionShareAction } from "../components/QuestionShareAction";
 import { StatusBadge } from "../components/StatusBadge";
 
 export function SetterDashboardPage() {
@@ -12,8 +13,8 @@ export function SetterDashboardPage() {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<SetterQuestion | null>(null);
 
-  const loadQuestions = useCallback(async (targetPage: number) => {
-    setLoading(true);
+  const loadQuestions = useCallback(async (targetPage: number, silent = false) => {
+    if (!silent) setLoading(true);
     setError(null);
     try {
       const result = await fetchMyQuestions(targetPage, 20);
@@ -21,7 +22,7 @@ export function SetterDashboardPage() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to load questions");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
@@ -153,7 +154,7 @@ export function SetterDashboardPage() {
                           >
                             View
                           </button>
-                          {q.status !== "APPROVED" ? (
+                          {q.status === "PENDING" || q.status === "REJECTED" ? (
                             <button
                               type="button"
                               className="btn btn-sm btn-primary"
@@ -165,9 +166,28 @@ export function SetterDashboardPage() {
                             >
                               Edit
                             </button>
+                          ) : q.status === "LEAKED" ? (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              onClick={() =>
+                                navigate("/setter/submit", {
+                                  state: { replacesQuestionPublicId: q.public_id },
+                                })
+                              }
+                            >
+                              Submit Replacement
+                            </button>
                           ) : (
-                            <span className="badge badge-neutral">Immutable</span>
+                            <span className="badge badge-neutral">
+                              {q.status === "LOCKED" ? "Locked" : "Immutable"}
+                            </span>
                           )}
+                          <QuestionShareAction
+                            questionPublicId={q.public_id}
+                            source="SHARE_CLICK"
+                            onLocked={() => void loadQuestions(page, true)}
+                          />
                         </div>
                       </td>
                     </tr>

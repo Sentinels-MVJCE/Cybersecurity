@@ -26,6 +26,7 @@ from app.models import (
     CandidateVariant,
     CentreExamAssignment,
     ExamCandidate,
+    ExamSessionStatus,
     ReleaseStatus,
     User,
 )
@@ -39,6 +40,7 @@ from app.services.exceptions import (
     FieldValidationError,
     ForbiddenError,
     InvalidStateError,
+    LockedError,
     NotFoundError,
     RateLimitError,
 )
@@ -746,6 +748,16 @@ def get_candidate_exam_state(
     }
 
 
+def _ensure_not_leak_locked(assignment: CentreExamAssignment) -> None:
+    if (
+        assignment.exam_session.status == ExamSessionStatus.LEAK_LOCKED
+        or assignment.paper.leak_status == "LEAK_LOCKED"
+    ):
+        raise LockedError(
+            "Examination paper and session are locked due to a leak-response report pending admin review"
+        )
+
+
 def get_candidate_question(
     db: Session, *, cand: ExamCandidate, question_index: int
 ) -> dict[str, object]:
@@ -753,6 +765,7 @@ def get_candidate_question(
     assignment = _load_assignment_for_cbt(
         db, assignment_public_id=cand.assignment.public_id
     )
+    _ensure_not_leak_locked(assignment)
     if cand.status == CandidateStatus.SUBMITTED:
         raise InvalidStateError("Examination already submitted; questions are locked")
 
@@ -860,6 +873,7 @@ def save_candidate_answer(
     assignment = _load_assignment_for_cbt(
         db, assignment_public_id=cand.assignment.public_id
     )
+    _ensure_not_leak_locked(assignment)
 
     if cand.status == CandidateStatus.SUBMITTED:
         record_audit_event(
@@ -1076,6 +1090,7 @@ def submit_candidate_exam(
     assignment = _load_assignment_for_cbt(
         db, assignment_public_id=cand.assignment.public_id
     )
+    _ensure_not_leak_locked(assignment)
     var = db.scalar(
         select(CandidateVariant).where(CandidateVariant.candidate_id == cand.id)
     )

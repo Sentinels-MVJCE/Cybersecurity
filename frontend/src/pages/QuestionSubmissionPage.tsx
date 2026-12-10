@@ -12,6 +12,7 @@ import type { CorrectOption, Difficulty, Topic } from "../api/types";
 
 interface EditLocationState {
   questionRef?: string;
+  replacesQuestionPublicId?: string;
 }
 
 export function QuestionSubmissionPage() {
@@ -30,6 +31,9 @@ export function QuestionSubmissionPage() {
   const [optionC, setOptionC] = useState("");
   const [optionD, setOptionD] = useState("");
   const [correctOption, setCorrectOption] = useState<CorrectOption>("A");
+  const [replacesQuestionPublicId, setReplacesQuestionPublicId] = useState<string>(
+    state?.replacesQuestionPublicId ?? ""
+  );
 
   // Inline topic creation state
   const [showNewTopic, setShowNewTopic] = useState(false);
@@ -129,6 +133,9 @@ export function QuestionSubmissionPage() {
       option_c: optionC,
       option_d: optionD,
       correct_option: correctOption,
+      ...(!isEdit && replacesQuestionPublicId.trim()
+        ? { replaces_question_public_id: replacesQuestionPublicId.trim() }
+        : {}),
     };
 
     try {
@@ -145,6 +152,7 @@ export function QuestionSubmissionPage() {
         setOptionC("");
         setOptionD("");
         setCorrectOption("A");
+        setReplacesQuestionPublicId("");
       }
     } catch (err) {
       if (err instanceof ApiError) {
@@ -274,6 +282,21 @@ export function QuestionSubmissionPage() {
                   </div>
                   {topicError && <span className="field-error">{topicError}</span>}
                 </div>
+              </div>
+            )}
+
+            {!isEdit && (
+              <div className="field">
+                <label htmlFor="replaces_question_public_id">
+                  Replaces Leaked Question Ref (optional — for leak-response replacement)
+                </label>
+                <input
+                  id="replaces_question_public_id"
+                  className="input mono"
+                  value={replacesQuestionPublicId}
+                  onChange={(e) => setReplacesQuestionPublicId(e.target.value)}
+                  placeholder="UUID reference of leaked question (leave blank normally)"
+                />
               </div>
             )}
 
