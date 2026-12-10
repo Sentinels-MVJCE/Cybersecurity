@@ -21,6 +21,7 @@ const ADMIN_NAV: NavItem[] = [
   { to: "/admin/assignments", label: "Exam Assignments" },
   { to: "/admin/packages", label: "Encrypted Packages" },
   { to: "/admin/secure-release", label: "Secure Release" },
+  { to: "/admin/cbt-monitor", label: "CBT Monitor & Sync" },
   { to: "/admin/release", label: "Key Release" },
   { to: "/admin/audit", label: "Audit Logs" },
 ];

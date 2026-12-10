@@ -4,11 +4,14 @@ import { ProtectedRoute } from "./components/ProtectedRoute";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { AdminDashboardPage } from "./pages/AdminDashboardPage";
 import { AdminManagePage } from "./pages/AdminManagePage";
+import { AdminCbtMonitorPage } from "./pages/AdminCbtMonitorPage";
 import { AssignmentDetailPage } from "./pages/AssignmentDetailPage";
 import { AssignmentsListPage } from "./pages/AssignmentsListPage";
 import { AssignmentWizardPage } from "./pages/AssignmentWizardPage";
 import { AuditLogsPage } from "./pages/AuditLogsPage";
 import { BatchPaperDetailsPage } from "./pages/BatchPaperDetailsPage";
+import { CandidateExamPage } from "./pages/CandidateExamPage";
+import { CandidateLoginPage } from "./pages/CandidateLoginPage";
 import { CentreDetailPage } from "./pages/CentreDetailPage";
 import { CentresListPage } from "./pages/CentresListPage";
 import { CentresReleasePage } from "./pages/CentresReleasePage";
@@ -39,6 +42,8 @@ export function AppRoutes() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/cbt/login" element={<CandidateLoginPage />} />
+      <Route path="/cbt/exam" element={<CandidateExamPage />} />
       <Route path="/" element={<RootRedirect />} />
 
       <Route element={<ProtectedRoute allowedRole="SETTER" />}>
@@ -71,6 +76,7 @@ export function AppRoutes() {
           <Route path="/admin/packages" element={<PackagesListPage />} />
           <Route path="/admin/packages/:packagePublicId" element={<PackageDetailPage />} />
           <Route path="/admin/secure-release" element={<SecureReleasePage />} />
+          <Route path="/admin/cbt-monitor" element={<AdminCbtMonitorPage />} />
           <Route path="/admin/release" element={<CentresReleasePage />} />
           <Route path="/admin/audit" element={<AuditLogsPage />} />
         </Route>

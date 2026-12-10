@@ -885,3 +885,185 @@ export function rearmAssignmentRelease(
     }
   );
 }
+
+export function candidateLogin(payload: {
+  assignment_public_id: string;
+  centre_code: string;
+  roll_number: string;
+  passcode: string;
+}): Promise<import("./types").CandidateExamState> {
+  return request<import("./types").CandidateExamState>("/api/cbt/login", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function candidateLogout(): Promise<{ message: string }> {
+  return request<{ message: string }>("/api/cbt/logout", { method: "POST" });
+}
+
+export function fetchCandidateState(): Promise<import("./types").CandidateExamState> {
+  return request<import("./types").CandidateExamState>("/api/cbt/me");
+}
+
+export function fetchCandidateQuestion(
+  questionIndex: number
+): Promise<import("./types").CandidateQuestion> {
+  return request<import("./types").CandidateQuestion>(
+    `/api/cbt/questions/${questionIndex}`
+  );
+}
+
+export function saveCandidateAnswer(payload: {
+  question_index: number;
+  question_ref: string;
+  selected_slot_index: number;
+  revision: number;
+  client_request_id: string;
+}): Promise<import("./types").CandidateSaveAnswerResponse> {
+  return request<import("./types").CandidateSaveAnswerResponse>("/api/cbt/answers", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function submitCandidateExam(
+  clientRequestId: string
+): Promise<import("./types").CandidateSubmitResponse> {
+  return request<import("./types").CandidateSubmitResponse>("/api/cbt/submit", {
+    method: "POST",
+    body: JSON.stringify({ client_request_id: clientRequestId }),
+  });
+}
+
+export function provisionCandidateRoster(payload: {
+  assignment_public_id: string;
+  centre_public_id: string;
+  candidates: Array<{
+    roll_number: string;
+    full_name: string;
+    seat_label?: string;
+    passcode: string;
+  }>;
+}): Promise<import("./types").CandidateMonitorItem[]> {
+  return request<import("./types").CandidateMonitorItem[]>("/api/admin/cbt/roster", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchCandidateMonitoring(
+  assignmentPublicId: string
+): Promise<import("./types").CandidateMonitorItem[]> {
+  return request<import("./types").CandidateMonitorItem[]>(
+    `/api/admin/cbt/assignments/${encodeURIComponent(assignmentPublicId)}/candidates`
+  );
+}
+
+export function extendCandidateDeadline(
+  candidatePublicId: string,
+  extraMinutes: number,
+  reason: string
+): Promise<import("./types").CandidateMonitorItem> {
+  return request<import("./types").CandidateMonitorItem>(
+    `/api/admin/cbt/candidates/${encodeURIComponent(candidatePublicId)}/extend-time`,
+    {
+      method: "POST",
+      body: JSON.stringify({ extra_minutes: extraMinutes, reason }),
+    }
+  );
+}
+
+export function fetchCandidateVariantMapping(
+  candidatePublicId: string
+): Promise<import("./types").CandidateVariantAudit> {
+  return request<import("./types").CandidateVariantAudit>(
+    `/api/admin/cbt/candidates/${encodeURIComponent(candidatePublicId)}/variant-mapping`
+  );
+}
+
+export function triggerEncryptedBackup(
+  assignmentPublicId: string
+): Promise<import("./types").EncryptedAnswerBackup> {
+  return request<import("./types").EncryptedAnswerBackup>("/api/admin/cbt/backups", {
+    method: "POST",
+    body: JSON.stringify({ assignment_public_id: assignmentPublicId }),
+  });
+}
+
+export function fetchBackups(
+  assignmentPublicId: string
+): Promise<import("./types").EncryptedAnswerBackup[]> {
+  return request<import("./types").EncryptedAnswerBackup[]>(
+    `/api/admin/cbt/backups/${encodeURIComponent(assignmentPublicId)}`
+  );
+}
+
+export function provisionAnswerKey(
+  assignmentPublicId: string
+): Promise<import("./types").AnswerKeyStatus> {
+  return request<import("./types").AnswerKeyStatus>("/api/admin/cbt/answer-key/provision", {
+    method: "POST",
+    body: JSON.stringify({ assignment_public_id: assignmentPublicId }),
+  });
+}
+
+export function fetchAnswerKeyStatus(
+  assignmentPublicId: string
+): Promise<import("./types").AnswerKeyStatus> {
+  return request<import("./types").AnswerKeyStatus>(
+    `/api/admin/cbt/answer-key/${encodeURIComponent(assignmentPublicId)}`
+  );
+}
+
+export function submitAnswerKeyShare(
+  assignmentPublicId: string,
+  share: string
+): Promise<import("./types").AnswerKeyStatus> {
+  return request<import("./types").AnswerKeyStatus>(
+    `/api/admin/cbt/answer-key/${encodeURIComponent(assignmentPublicId)}/shares`,
+    {
+      method: "POST",
+      body: JSON.stringify({ share }),
+    }
+  );
+}
+
+export function unlockAndScoreAnswerKey(
+  assignmentPublicId: string
+): Promise<import("./types").AnswerKeyStatus> {
+  return request<import("./types").AnswerKeyStatus>(
+    `/api/admin/cbt/answer-key/${encodeURIComponent(assignmentPublicId)}/unlock`,
+    { method: "POST" }
+  );
+}
+
+export function exportSyncBundle(
+  assignmentPublicId: string
+): Promise<import("./types").SyncBundleInfo> {
+  return request<import("./types").SyncBundleInfo>("/api/admin/cbt/sync/export", {
+    method: "POST",
+    body: JSON.stringify({ assignment_public_id: assignmentPublicId }),
+  });
+}
+
+export function importSyncBundle(
+  assignmentPublicId: string,
+  storagePath: string
+): Promise<import("./types").SyncBundleInfo> {
+  return request<import("./types").SyncBundleInfo>("/api/admin/cbt/sync/import", {
+    method: "POST",
+    body: JSON.stringify({
+      assignment_public_id: assignmentPublicId,
+      storage_path: storagePath,
+    }),
+  });
+}
+
+export function fetchSyncBundles(
+  assignmentPublicId: string
+): Promise<import("./types").SyncBundleInfo[]> {
+  return request<import("./types").SyncBundleInfo[]>(
+    `/api/admin/cbt/sync/${encodeURIComponent(assignmentPublicId)}`
+  );
+}

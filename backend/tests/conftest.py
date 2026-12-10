@@ -65,6 +65,15 @@ def test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         "RELEASE_CLOCK_DRIFT_SECONDS": "30",
         "OFFLINE_ALLOW_UNCHECKED_REVOCATION": "true",
         "REQUIRE_SEPARATE_RELEASE_INITIATOR": "false",
+        "CANDIDATE_COOKIE_NAME": "candidate_session",
+        "CANDIDATE_SESSION_TTL_SECONDS": "14400",
+        "CANDIDATE_AUTH_MAX_ATTEMPTS": "4",
+        "CANDIDATE_AUTH_LOCKOUT_SECONDS": "300",
+        "CANDIDATE_AUTH_BACKOFF_BASE_SECONDS": "0",
+        "BACKUP_STORAGE_DIR": str((tmp_path / "backups").resolve()),
+        "SYNC_EXPORT_DIR": str((tmp_path / "sync_bundles").resolve()),
+        "BACKUP_SAVE_INTERVAL": "2",
+        "LAN_STRICT_ORIGIN_CHECK": "false",
     }
     for key, val in env_vars.items():
         monkeypatch.setenv(key, val)

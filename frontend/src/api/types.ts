@@ -782,3 +782,167 @@ export interface AssignmentRelease {
   created_at: string;
   updated_at: string;
 }
+
+export type CandidateStatus =
+  | "NOT_STARTED"
+  | "IN_PROGRESS"
+  | "DISCONNECTED"
+  | "SUBMITTED";
+
+export type AnswerKeyReleaseStatus =
+  | "SEALED"
+  | "PENDING"
+  | "AUTHORIZED"
+  | "DECRYPTED"
+  | "FAILED"
+  | "REVOKED";
+
+export interface CandidateMonitorItem {
+  public_id: string;
+  assignment_public_id: string;
+  centre_code: string;
+  roll_number: string;
+  full_name: string;
+  seat_label: string | null;
+  status: CandidateStatus;
+  has_variant: boolean;
+  started_at: string | null;
+  deadline_at: string | null;
+  submitted_at: string | null;
+  last_seen_at: string | null;
+  save_count: number;
+  answered_count: number;
+  anomaly_count: number;
+  time_extension_minutes: number;
+  time_extension_reason: string | null;
+}
+
+export interface CandidateVariantAudit {
+  candidate_public_id: string;
+  assignment_public_id: string;
+  roll_number: string;
+  question_order: string[];
+  option_orders: Record<string, string[]>;
+  variant_fingerprint_sha256: string;
+  investigative_notice: string;
+}
+
+export interface CandidateExamState {
+  candidate_public_id: string;
+  assignment_public_id: string;
+  centre_code: string;
+  centre_name: string;
+  session_title: string;
+  roll_number: string;
+  full_name: string;
+  seat_label: string | null;
+  status: CandidateStatus;
+  total_questions: number;
+  answered_indices: number[];
+  current_revisions: Record<string, number>;
+  started_at: string | null;
+  deadline_at: string | null;
+  server_utc: string;
+  remaining_seconds: number;
+  submitted_at: string | null;
+  submission_receipt_code: string | null;
+}
+
+export interface ShuffledOption {
+  slot_index: number;
+  label: string;
+  text: string;
+}
+
+export interface CandidateQuestion {
+  question_index: number;
+  total_questions: number;
+  question_ref: string;
+  topic_name: string;
+  text: string;
+  options: ShuffledOption[];
+  selected_slot_index: number | null;
+  revision: number;
+  server_utc: string;
+  deadline_at: string;
+  remaining_seconds: number;
+}
+
+export interface CandidateSaveAnswerResponse {
+  question_ref: string;
+  selected_slot_index: number;
+  revision: number;
+  client_request_id: string;
+  idempotent_replay: boolean;
+  saved_at: string;
+  server_utc: string;
+  remaining_seconds: number;
+}
+
+export interface CandidateSubmitResponse {
+  candidate_public_id: string;
+  assignment_public_id: string;
+  status: CandidateStatus;
+  total_answered: number;
+  total_questions: number;
+  submission_digest_sha256: string;
+  receipt_code: string;
+  submitted_at: string;
+  idempotent_replay: boolean;
+}
+
+export interface EncryptedAnswerBackup {
+  public_id: string;
+  assignment_public_id: string;
+  centre_code: string;
+  trigger_reason: string;
+  candidate_count: number;
+  storage_path: string;
+  ciphertext_sha256: string;
+  wrapped_key_ref: string;
+  created_by_label: string;
+  created_at: string;
+}
+
+export interface AnswerKeyCandidateScore {
+  candidate_public_id: string;
+  roll_number: string;
+  submitted: boolean;
+  total_answered: number;
+  correct_count: number;
+  total_questions: number;
+}
+
+export interface AnswerKeyStatus {
+  public_id: string;
+  assignment_public_id: string;
+  package_public_id: string;
+  package_version: number;
+  status: AnswerKeyReleaseStatus;
+  required_threshold: number;
+  approvals_collected: number;
+  approved_by_slots: Array<{ username: string; share_index: number; approved_at: string }>;
+  signing_key_id: string;
+  recipient_key_ref: string;
+  key_sha256: string;
+  authorized_at: string | null;
+  decrypted_at: string | null;
+  scores: AnswerKeyCandidateScore[] | null;
+  created_at: string;
+}
+
+export interface SyncBundleInfo {
+  public_id: string;
+  bundle_uuid: string;
+  assignment_public_id: string;
+  centre_code: string;
+  direction: string;
+  bundle_sha256: string;
+  signing_key_id: string;
+  record_counts: Record<string, number>;
+  storage_path: string | null;
+  status: string;
+  actor_username: string;
+  created_at: string;
+  replayed_existing: boolean;
+}
