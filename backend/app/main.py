@@ -14,6 +14,8 @@ from app.api import (
     admin,
     assignments,
     auth,
+    cbt,
+    cbt_admin,
     centres,
     packages,
     questions,
@@ -69,6 +71,8 @@ def create_app() -> FastAPI:
     app.include_router(assignments.router)
     app.include_router(packages.router)
     app.include_router(releases.router)
+    app.include_router(cbt.router)
+    app.include_router(cbt_admin.router)
 
     dist_dir = (Path(__file__).resolve().parents[2] / "frontend" / "dist").resolve()
     index_file = dist_dir / "index.html"
