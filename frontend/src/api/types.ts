@@ -1065,7 +1065,7 @@ export interface TotpEnrollConfirm {
   one_time_notice: string;
 }
 
-export type StepupScopeType = "PAPER" | "PAPER_CAP";
+export type StepupScopeType = "PAPER" | "PAPER_CAP" | "INVESTIGATION";
 
 export interface StepupIssueResponse {
   edit_token: string;
@@ -1073,6 +1073,7 @@ export interface StepupIssueResponse {
   ttl_seconds: number;
   scope_type: StepupScopeType;
   paper_public_id: string | null;
+  target_ref?: string | null;
   session_id: string;
 }
 
@@ -1085,6 +1086,7 @@ export interface AdminSecurityAlert {
   device_fingerprint: string | null;
   target_type: string;
   target_ref: string;
+  case_public_id?: string | null;
   investigation_flag: string;
   created_at: string;
 }
@@ -1093,4 +1095,178 @@ export interface PaperQuestionCapInfo {
   paper_question_cap: number;
   updated_by_username: string | null;
   updated_at: string | null;
+}
+
+export type InvestigationStatus =
+  | "NEW"
+  | "NEEDS_INVESTIGATION"
+  | "UNDER_INVESTIGATION"
+  | "SUSPECTED_SOURCE_IDENTIFIED"
+  | "INSUFFICIENT_EVIDENCE"
+  | "FALSE_ALARM"
+  | "RESOLVED";
+
+export type InvestigationConfidence = "LOW" | "MEDIUM" | "HIGH";
+
+export type EvidenceType =
+  | "SUSPECTED_TEXT"
+  | "SCREENSHOT"
+  | "DOCUMENT"
+  | "EXTERNAL_REFERENCE"
+  | "NOTE";
+
+export interface CandidateMatchIndicator {
+  candidate_public_id: string;
+  roll_number: string;
+  assignment_public_id: string;
+  centre_code: string;
+  label: string;
+  matched_question_position: boolean | null;
+}
+
+export interface InvestigationMatch {
+  public_id: string;
+  question_public_id: string;
+  topic_name: string;
+  difficulty: string;
+  paper_public_ids: string[];
+  match_method: string;
+  similarity_score: number;
+  threshold_used: number;
+  version_number: number | null;
+  version_fingerprint_status: string;
+  candidate_match_count: number | null;
+  candidate_pool_count: number | null;
+  weak_indicator_note: string | null;
+  matched_candidates: CandidateMatchIndicator[];
+  indicator_label: string;
+  disclaimer: string;
+  created_at: string;
+}
+
+export interface InvestigationEvidence {
+  public_id: string;
+  evidence_type: EvidenceType;
+  title: string;
+  original_filename: string | null;
+  mime_type: string | null;
+  size_bytes: number;
+  sha256_hex: string;
+  external_url: string | null;
+  encrypted_at_rest: boolean;
+  uploaded_by_username: string;
+  created_at: string;
+}
+
+export interface InvestigationNote {
+  public_id: string;
+  note_kind: string;
+  body: string;
+  confidence: InvestigationConfidence | null;
+  author_username: string;
+  created_at: string;
+}
+
+export interface InvestigationStatusHistory {
+  public_id: string;
+  from_status: InvestigationStatus | null;
+  to_status: InvestigationStatus;
+  reason: string | null;
+  changed_by_username: string;
+  changed_at: string;
+}
+
+export interface ProvenanceActor {
+  activity_type: string;
+  username: string;
+  created_via: string | null;
+  acting_session_id: string | null;
+  source_ip: string | null;
+  device_fingerprint: string | null;
+  timestamp: string | null;
+  status: string;
+}
+
+export interface QuestionVersionProvenance {
+  version_number: number;
+  action: string;
+  author_username: string;
+  created_via: string;
+  acting_session_id: string | null;
+  source_ip: string | null;
+  device_fingerprint: string | null;
+  exact_text_sha256: string;
+  exact_full_sha256: string;
+  timestamp: string;
+}
+
+export interface QuestionProvenance {
+  question_public_id: string;
+  status: string;
+  topic_name: string;
+  difficulty: string;
+  creator: ProvenanceActor;
+  last_editor: ProvenanceActor;
+  approver: ProvenanceActor;
+  version_history: QuestionVersionProvenance[];
+  papers: Array<Record<string, unknown>>;
+  centre_assignments: Array<Record<string, unknown>>;
+  packages_and_distributions: Array<Record<string, unknown>>;
+  candidate_recipients: Array<Record<string, unknown>>;
+  share_tripwire_reports: Array<Record<string, unknown>>;
+  related_audit_events: Array<Record<string, unknown>>;
+}
+
+export interface LeakInvestigationOverview {
+  total: number;
+  new_count: number;
+  needs_investigation_count: number;
+  under_investigation_count: number;
+  suspected_source_identified_count: number;
+  insufficient_evidence_count: number;
+  false_alarms_count: number;
+  resolved_count: number;
+  affected_papers_count: number;
+  affected_questions_count: number;
+}
+
+export interface LeakInvestigationSummary {
+  public_id: string;
+  case_reference: string;
+  status: InvestigationStatus;
+  opened_via: string;
+  opened_by_username: string | null;
+  primary_question_public_id: string | null;
+  primary_paper_public_id: string | null;
+  paper_lock_status: string | null;
+  reporter_username: string | null;
+  reporter_role: string | null;
+  report_source: string | null;
+  top_match_method: string | null;
+  top_similarity_score: number | null;
+  suspected_source: string | null;
+  confidence: InvestigationConfidence | null;
+  disclaimer: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LeakInvestigationDetail extends LeakInvestigationSummary {
+  leak_report: Record<string, unknown> | null;
+  matches: InvestigationMatch[];
+  evidence: InvestigationEvidence[];
+  notes: InvestigationNote[];
+  status_history: InvestigationStatusHistory[];
+  provenance: QuestionProvenance | null;
+  security_events: Array<Record<string, unknown>>;
+}
+
+export interface DetectLeakResponse {
+  case_public_id: string;
+  case_reference: string;
+  threshold_used: number;
+  unfingerprinted_legacy_count: number;
+  matches: InvestigationMatch[];
+  evidence_recorded_public_id: string | null;
+  disclaimer: string;
 }

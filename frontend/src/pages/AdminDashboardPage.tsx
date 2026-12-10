@@ -284,7 +284,9 @@ export function AdminDashboardPage() {
                 Security Alerts: Step-Up &amp; Anomaly Flags ({securityAlerts.length})
               </h3>
               <p className="page-subtitle">
-                STEPUP_FAILED and SUSPICIOUS_EDIT indicators require investigation and are not conclusive proof of compromise.
+                STEPUP_FAILED, SUSPICIOUS_EDIT, and INVESTIGATION indicators require investigation and are not
+                conclusive proof of compromise.{" "}
+                <Link to="/admin/investigations">Open Leak Investigation Workspace</Link>
               </p>
             </div>
           </div>
@@ -297,6 +299,7 @@ export function AdminDashboardPage() {
                   <th>User</th>
                   <th>Session ID</th>
                   <th>Source IP</th>
+                  <th>Incident</th>
                   <th>Time</th>
                 </tr>
               </thead>
@@ -310,6 +313,13 @@ export function AdminDashboardPage() {
                     <td>{al.actor_username}</td>
                     <td className="mono">{al.session_id ?? "—"}</td>
                     <td className="mono">{al.source_ip ?? "—"}</td>
+                    <td>
+                      {al.case_public_id ? (
+                        <Link to={`/admin/investigations/${al.case_public_id}`}>Open Case</Link>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
                     <td>{new Date(al.created_at).toLocaleString()}</td>
                   </tr>
                 ))}

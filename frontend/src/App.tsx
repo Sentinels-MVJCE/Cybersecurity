@@ -16,6 +16,8 @@ import { CentreDetailPage } from "./pages/CentreDetailPage";
 import { CentresListPage } from "./pages/CentresListPage";
 import { CentresReleasePage } from "./pages/CentresReleasePage";
 import { LoginPage } from "./pages/LoginPage";
+import { LeakInvestigationDetailPage } from "./pages/LeakInvestigationDetailPage";
+import { LeakInvestigationsPage } from "./pages/LeakInvestigationsPage";
 import { PackageDetailPage } from "./pages/PackageDetailPage";
 import { PackagesListPage } from "./pages/PackagesListPage";
 import { PaperDetailsPage } from "./pages/PaperDetailsPage";
@@ -77,6 +79,11 @@ export function AppRoutes() {
           <Route path="/admin/packages/:packagePublicId" element={<PackageDetailPage />} />
           <Route path="/admin/secure-release" element={<SecureReleasePage />} />
           <Route path="/admin/cbt-monitor" element={<AdminCbtMonitorPage />} />
+          <Route path="/admin/investigations" element={<LeakInvestigationsPage />} />
+          <Route
+            path="/admin/investigations/:casePublicId"
+            element={<LeakInvestigationDetailPage />}
+          />
           <Route path="/admin/release" element={<CentresReleasePage />} />
           <Route path="/admin/audit" element={<AuditLogsPage />} />
         </Route>

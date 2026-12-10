@@ -1232,6 +1232,7 @@ export function issueAdminStepupToken(payload: {
   totp_code?: string;
   recovery_code?: string;
   paper_ref?: string;
+  target_ref?: string;
   scope_type?: import("./types").StepupScopeType;
 }): Promise<import("./types").StepupIssueResponse> {
   return request<import("./types").StepupIssueResponse>("/api/admin/stepup/issue", {
@@ -1302,4 +1303,123 @@ export function updatePaperQuestionCap(
     headers: { "X-Admin-Edit-Token": editToken },
     body: JSON.stringify({ paper_question_cap: paperQuestionCap }),
   });
+}
+
+export function fetchInvestigationOverview(): Promise<import("./types").LeakInvestigationOverview> {
+  return request<import("./types").LeakInvestigationOverview>("/api/admin/investigations/overview");
+}
+
+export function fetchInvestigationCases(filters?: {
+  status?: string;
+  question_public_id?: string;
+  paper_public_id?: string;
+  reporter?: string;
+  method?: string;
+  date_from?: string;
+}): Promise<import("./types").LeakInvestigationSummary[]> {
+  const params = new URLSearchParams();
+  if (filters?.status) params.set("status", filters.status);
+  if (filters?.question_public_id) params.set("question_public_id", filters.question_public_id);
+  if (filters?.paper_public_id) params.set("paper_public_id", filters.paper_public_id);
+  if (filters?.reporter) params.set("reporter", filters.reporter);
+  if (filters?.method) params.set("method", filters.method);
+  if (filters?.date_from) params.set("date_from", filters.date_from);
+  const qs = params.toString();
+  return request<import("./types").LeakInvestigationSummary[]>(
+    `/api/admin/investigations/cases${qs ? `?${qs}` : ""}`
+  );
+}
+
+export function fetchInvestigationCaseDetail(
+  casePublicId: string
+): Promise<import("./types").LeakInvestigationDetail> {
+  return request<import("./types").LeakInvestigationDetail>(
+    `/api/admin/investigations/cases/${encodeURIComponent(casePublicId)}`
+  );
+}
+
+export function detectQuestionLeak(payload: {
+  case_public_id?: string;
+  suspected_text: string;
+  suspected_options?: string[];
+  question_position?: number;
+  threshold?: number;
+  open_case_if_missing?: boolean;
+}): Promise<import("./types").DetectLeakResponse> {
+  return request<import("./types").DetectLeakResponse>("/api/admin/investigations/detect", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function transitionInvestigationCase(
+  casePublicId: string,
+  payload: {
+    target_status: import("./types").InvestigationStatus;
+    reason?: string;
+    confidence?: import("./types").InvestigationConfidence;
+    suspected_source?: string;
+  },
+  editToken?: string
+): Promise<import("./types").LeakInvestigationDetail> {
+  return request<import("./types").LeakInvestigationDetail>(
+    `/api/admin/investigations/cases/${encodeURIComponent(casePublicId)}/transition`,
+    {
+      method: "POST",
+      headers: editToken ? { "X-Admin-Edit-Token": editToken } : undefined,
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function addInvestigationNote(
+  casePublicId: string,
+  payload: {
+    note_kind: "GENERAL" | "SUPPORTING" | "CONTRADICTING" | "FINDING";
+    body: string;
+    confidence?: import("./types").InvestigationConfidence;
+  }
+): Promise<import("./types").InvestigationNote> {
+  return request<import("./types").InvestigationNote>(
+    `/api/admin/investigations/cases/${encodeURIComponent(casePublicId)}/notes`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function uploadInvestigationEvidence(
+  casePublicId: string,
+  payload: {
+    evidence_type: import("./types").EvidenceType;
+    title: string;
+    filename?: string;
+    content_b64?: string;
+    text_content?: string;
+    external_url?: string;
+  }
+): Promise<import("./types").InvestigationEvidence> {
+  return request<import("./types").InvestigationEvidence>(
+    `/api/admin/investigations/cases/${encodeURIComponent(casePublicId)}/evidence`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function getInvestigationEvidenceDownloadUrl(
+  casePublicId: string,
+  evidencePublicId: string
+): string {
+  return `/api/admin/investigations/cases/${encodeURIComponent(casePublicId)}/evidence/${encodeURIComponent(evidencePublicId)}/download`;
+}
+
+export function fetchQuestionProvenance(
+  questionPublicId: string
+): Promise<import("./types").QuestionProvenance> {
+  return request<import("./types").QuestionProvenance>(
+    `/api/admin/investigations/provenance/questions/${encodeURIComponent(questionPublicId)}`
+  );
 }

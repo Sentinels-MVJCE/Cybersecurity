@@ -40,6 +40,7 @@ export function AdminStepupModal({
   open,
   title,
   paperRef,
+  targetRef,
   scopeType = "PAPER",
   onClose,
   onSuccess,
@@ -47,6 +48,7 @@ export function AdminStepupModal({
   open: boolean;
   title: string;
   paperRef?: string;
+  targetRef?: string;
   scopeType?: StepupScopeType;
   onClose: () => void;
   onSuccess: (issued: StepupIssueResponse) => void;
@@ -71,6 +73,7 @@ export function AdminStepupModal({
           ? { recovery_code: recoveryCode.trim() }
           : { totp_code: totpCode.trim() }),
         ...(paperRef ? { paper_ref: paperRef } : {}),
+        ...(targetRef ? { target_ref: targetRef } : {}),
         scope_type: scopeType,
       });
       setPassword("");
@@ -97,7 +100,13 @@ export function AdminStepupModal({
           <h3 className="panel-title">{title}</h3>
           <p className="page-subtitle">
             Re-enter your Admin password and authenticator TOTP code. Token is scoped strictly to{" "}
-            <code>{scopeType === "PAPER_CAP" ? "PAPER_QUESTION_CAP" : paperRef ?? "this paper"}</code>{" "}
+            <code>
+              {scopeType === "PAPER_CAP"
+                ? "PAPER_QUESTION_CAP"
+                : scopeType === "INVESTIGATION"
+                  ? targetRef ?? "investigation-case"
+                  : paperRef ?? "this paper"}
+            </code>{" "}
             and expires in 10 minutes.
           </p>
         </div>
