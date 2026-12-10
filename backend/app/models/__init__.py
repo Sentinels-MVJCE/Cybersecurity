@@ -1,6 +1,7 @@
 """SQLAlchemy ORM models and enums."""
 
 from app.models.entities import (
+    ActiveExamRecoveryPolicy,
     AdminEditToken,
     AdminRecoveryCode,
     AdminTotpCredential,
@@ -34,6 +35,8 @@ from app.models.entities import (
     ExamCandidate,
     ExamCentre,
     ExamPackage,
+    ExamRecoveryCase,
+    ExamRecoveryHistory,
     ExamSession,
     ExamSessionStatus,
     GenerationConfig,
@@ -72,8 +75,10 @@ from app.models.entities import (
     QuestionStatus,
     QuestionVersionFingerprint,
     ReadinessStatus,
+    RecoveryStatus,
     ReleaseCustodianApproval,
     ReleaseStatus,
+    SetterReplacementRequest,
     SigningKey,
     StepupAttemptCounter,
     StepupScopeType,
@@ -89,6 +94,7 @@ from app.models.entities import (
 )
 
 __all__ = [
+    "ActiveExamRecoveryPolicy",
     "AdminEditToken",
     "AdminRecoveryCode",
     "AdminTotpCredential",
@@ -122,6 +128,8 @@ __all__ = [
     "ExamCandidate",
     "ExamCentre",
     "ExamPackage",
+    "ExamRecoveryCase",
+    "ExamRecoveryHistory",
     "ExamSession",
     "ExamSessionStatus",
     "GenerationConfig",
@@ -160,8 +168,10 @@ __all__ = [
     "QuestionStatus",
     "QuestionVersionFingerprint",
     "ReadinessStatus",
+    "RecoveryStatus",
     "ReleaseCustodianApproval",
     "ReleaseStatus",
+    "SetterReplacementRequest",
     "SigningKey",
     "StepupAttemptCounter",
     "StepupScopeType",

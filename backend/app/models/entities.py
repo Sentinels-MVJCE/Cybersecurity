@@ -119,6 +119,25 @@ class StepupScopeType(str, enum.Enum):
     INVESTIGATION = "INVESTIGATION"
 
 
+class RecoveryStatus(str, enum.Enum):
+    RECOVERY_REQUIRED = "RECOVERY_REQUIRED"
+    AWAITING_REPLACEMENT = "AWAITING_REPLACEMENT"
+    PENDING_APPROVAL = "PENDING_APPROVAL"
+    REPLACEMENT_REJECTED = "REPLACEMENT_REJECTED"
+    APPROVED_AWAITING_REGENERATION = "APPROVED_AWAITING_REGENERATION"
+    REGENERATION_FAILED = "REGENERATION_FAILED"
+    REGENERATED_AWAITING_VALIDATION = "REGENERATED_AWAITING_VALIDATION"
+    VALIDATED_AWAITING_PACKAGING = "VALIDATED_AWAITING_PACKAGING"
+    READY_FOR_RELEASE = "READY_FOR_RELEASE"
+    RECOVERED = "RECOVERED"
+
+
+class ActiveExamRecoveryPolicy(str, enum.Enum):
+    RESTART_REQUIRED = "RESTART_REQUIRED"
+    RESUME_FROM_CHECKPOINT = "RESUME_FROM_CHECKPOINT"
+    MANUAL_ADMIN_DECISION = "MANUAL_ADMIN_DECISION"
+
+
 class InvestigationStatus(str, enum.Enum):
     NEW = "NEW"
     NEEDS_INVESTIGATION = "NEEDS_INVESTIGATION"
@@ -339,6 +358,17 @@ class Question(Base):
     rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     replaces_question_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("questions.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    recovery_case_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "exam_recovery_cases.id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="fk_questions_recovery_case_id",
+        ),
+        nullable=True,
+        index=True,
     )
     security_status: Mapped[QuestionSecurityStatus] = mapped_column(
         SAEnum(
@@ -564,6 +594,15 @@ class Paper(Base):
     leak_status: Mapped[str] = mapped_column(String(32), default="NONE", nullable=False)
     leak_locked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     leak_lock_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    version_number: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
+    supersedes_paper_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("papers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    recovery_status: Mapped[str] = mapped_column(
+        String(32), default="NONE", server_default="NONE", nullable=False, index=True
+    )
 
     creator: Mapped["User"] = relationship()
     batch: Mapped["PaperBatch | None"] = relationship(back_populates="papers")
@@ -2402,3 +2441,173 @@ class CompromisedQuestionAffectedPaper(Base):
     investigation: Mapped["LeakInvestigationCase | None"] = relationship()
     paper: Mapped["Paper"] = relationship()
     identifier: Mapped["User | None"] = relationship()
+
+
+class ExamRecoveryCase(Base):
+    """End-to-end paper recovery lifecycle after confirmed question compromise."""
+
+    __tablename__ = "exam_recovery_cases"
+    __table_args__ = (
+        UniqueConstraint(
+            "investigation_id",
+            "compromised_question_id",
+            "affected_paper_id",
+            name="uq_recovery_case_inv_q_paper",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    case_reference: Mapped[str] = mapped_column(
+        String(32), unique=True, nullable=False, index=True
+    )
+    investigation_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("leak_investigation_cases.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    compromised_question_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("questions.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    compromised_question_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    affected_paper_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("papers.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    affected_paper_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    regenerated_paper_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("papers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    approved_replacement_question_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("questions.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    assigned_admin_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    recovery_status: Mapped[RecoveryStatus] = mapped_column(
+        SAEnum(RecoveryStatus, name="recovery_status", native_enum=False),
+        default=RecoveryStatus.RECOVERY_REQUIRED,
+        nullable=False,
+        index=True,
+    )
+    active_exam_policy: Mapped[ActiveExamRecoveryPolicy] = mapped_column(
+        SAEnum(
+            ActiveExamRecoveryPolicy,
+            name="active_exam_recovery_policy",
+            native_enum=False,
+        ),
+        default=ActiveExamRecoveryPolicy.MANUAL_ADMIN_DECISION,
+        nullable=False,
+    )
+    policy_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    validation_report_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    affected_assignments_snapshot_json: Mapped[str] = mapped_column(
+        Text, default="[]", nullable=False
+    )
+    package_statuses_snapshot_json: Mapped[str] = mapped_column(
+        Text, default="[]", nullable=False
+    )
+    latest_release_public_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    recovery_requested_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    regenerated_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    packaged_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    released_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    recovered_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False, index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+    investigation: Mapped["LeakInvestigationCase | None"] = relationship()
+    compromised_question: Mapped["Question"] = relationship(
+        foreign_keys=[compromised_question_id]
+    )
+    approved_replacement: Mapped["Question | None"] = relationship(
+        foreign_keys=[approved_replacement_question_id]
+    )
+    affected_paper: Mapped["Paper"] = relationship(foreign_keys=[affected_paper_id])
+    regenerated_paper: Mapped["Paper | None"] = relationship(
+        foreign_keys=[regenerated_paper_id]
+    )
+    assigned_admin: Mapped["User | None"] = relationship(foreign_keys=[assigned_admin_id])
+
+
+class ExamRecoveryHistory(Base):
+    """Append-only recovery state transition ledger (never stores question text or secrets)."""
+
+    __tablename__ = "exam_recovery_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    recovery_case_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("exam_recovery_cases.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    from_status: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    to_status: Mapped[str] = mapped_column(String(48), nullable=False)
+    actor_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    actor_username: Mapped[str] = mapped_column(String(64), nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    details_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False, index=True
+    )
+
+    recovery_case: Mapped["ExamRecoveryCase"] = relationship()
+    actor: Mapped["User | None"] = relationship()
+
+
+class SetterReplacementRequest(Base):
+    """Admin-initiated replacement request visible cleanly to target setter without confidential leak context."""
+
+    __tablename__ = "setter_replacement_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    recovery_case_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("exam_recovery_cases.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    target_setter_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    compromised_question_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("questions.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    requested_by_admin_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(24), default="OPEN", nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+    fulfilled_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+    recovery_case: Mapped["ExamRecoveryCase"] = relationship()
+    target_setter: Mapped["User"] = relationship(foreign_keys=[target_setter_id])
+    compromised_question: Mapped["Question"] = relationship(
+        foreign_keys=[compromised_question_id]
+    )
+    requested_by_admin: Mapped["User | None"] = relationship(
+        foreign_keys=[requested_by_admin_id]
+    )
