@@ -1,0 +1,57 @@
+# Git metadata
+.git
+.gitignore
+
+# Environment files & local secrets
+.env
+.env.*
+.custodian_shares.json
+certs/
+backend/certs/
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# Local SQLite databases & runtime object storage
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+storage/
+backend/storage/
+
+# Python environments, caches & test artifacts
+.venv/
+venv/
+env/
+ENV/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+**/.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Frontend dependencies & pre-existing local build artifacts (rebuilt cleanly in Docker Stage 1)
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/coverage/
+frontend/tsconfig.tsbuildinfo
+*.local
+
+# IDE & OS metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
