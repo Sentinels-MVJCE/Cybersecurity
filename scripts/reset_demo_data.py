@@ -133,6 +133,7 @@ def run_reset(
 
     database_url = env.get("DATABASE_URL") or os.getenv("DATABASE_URL") or "sqlite:///./exam_system.db"
     db_path = _resolve_sqlite_db_path(database_url)
+    resolved_database_url = f"sqlite:///{db_path.as_posix()}"
     backup_dir = args.backup_dir or (Path(tempfile.gettempdir()) / "examshield-demo-backups")
     backup_path = _backup_sqlite_database(db_path, backup_dir)
     if backup_path is not None:
@@ -148,9 +149,9 @@ def run_reset(
     if str(BACKEND_DIR) not in sys.path:
         sys.path.insert(0, str(BACKEND_DIR))
 
-    # Ensure config & engine point to the target DATABASE_URL even if called in-process
+    # Ensure config & engine point to the resolved absolute DATABASE_URL regardless of CWD
     old_db_url = os.environ.get("DATABASE_URL")
-    os.environ["DATABASE_URL"] = database_url
+    os.environ["DATABASE_URL"] = resolved_database_url
     try:
         from app.core.config import get_seed_settings, get_settings
         from app.core.db import get_engine, get_session_factory, reset_db_globals
@@ -161,7 +162,7 @@ def run_reset(
 
         alembic_cfg = AlembicConfig(str(BACKEND_DIR / "alembic.ini"))
         alembic_cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-        alembic_cfg.set_main_option("sqlalchemy.url", database_url)
+        alembic_cfg.set_main_option("sqlalchemy.url", resolved_database_url)
         alembic_command.upgrade(alembic_cfg, "head")
 
         seed_settings = get_seed_settings()
