@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import json
 import secrets
-from datetime import timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -19,8 +19,11 @@ from app.models import (
     AdminEditToken,
     AdminRecoveryCode,
     AdminTotpCredential,
+    AlertAcknowledgement,
     AuditLog,
     CreatedVia,
+    LeakInvestigationCase,
+    LeakReport,
     Paper,
     PaperBatch,
     PaperQuestion,
@@ -405,6 +408,8 @@ def issue_edit_token(
             raise FieldValidationError(
                 "target_ref", "target_ref (case public_id) is required for INVESTIGATION scope"
             )
+    elif scope_type == StepupScopeType.BULK_FALSE_ALARM:
+        cleaned_target_ref = cleaned_target_ref or "BULK_FALSE_ALARM"
 
     cred = db.scalar(
         select(AdminTotpCredential).where(AdminTotpCredential.user_id == admin.id)
@@ -596,6 +601,62 @@ def require_valid_edit_token(
             actor_username=admin.username,
             target_type="PAPER" if paper_id else "SYSTEM_SETTING",
             target_ref=str(paper_id or PAPER_CAP_SETTING_KEY),
+            details={
+                "reason_code": reject_reason,
+                "session_id": ctx.session_id,
+                "source_ip": ctx.source_ip,
+            },
+            commit=True,
+        )
+        raise ForbiddenError(f"Step-up edit token rejected ({reject_reason})")
+
+    assert tok is not None
+    return tok
+
+
+def require_bulk_or_paper_edit_token(
+    db: Session,
+    *,
+    admin: User,
+    ctx: SessionContext,
+    raw_token: str | None,
+) -> AdminEditToken:
+    """Validate a step-up token for bulk false-alarm unlock (accepts BULK_FALSE_ALARM or PAPER scope)."""
+    if admin.role != UserRole.ADMIN:
+        raise ForbiddenError("Only administrators can use step-up edit tokens")
+    if not raw_token or not raw_token.strip():
+        raise ForbiddenError(
+            "Admin step-up verification (TOTP + password) is required for bulk false-alarm unlock"
+        )
+    if not ctx.session_id:
+        raise ForbiddenError("Active server session is required for step-up edit token")
+
+    token_hash = _compute_edit_token_hash(raw_token.strip())
+    tok = db.scalar(select(AdminEditToken).where(AdminEditToken.token_hash == token_hash))
+    now = utc_now()
+
+    reject_reason: str | None = None
+    if tok is None:
+        reject_reason = "TOKEN_UNKNOWN"
+    elif tok.revoked_at is not None:
+        reject_reason = "TOKEN_REVOKED"
+    elif _ensure_utc(tok.expires_at) <= now:  # type: ignore[operator]
+        reject_reason = "TOKEN_EXPIRED"
+    elif tok.user_id != admin.id:
+        reject_reason = "TOKEN_USER_MISMATCH"
+    elif tok.session_id != ctx.session_id:
+        reject_reason = "TOKEN_SESSION_MISMATCH"
+    elif tok.scope_type not in {StepupScopeType.BULK_FALSE_ALARM, StepupScopeType.PAPER}:
+        reject_reason = "TOKEN_SCOPE_MISMATCH"
+
+    if reject_reason is not None:
+        record_audit_event(
+            db,
+            event_type="STEPUP_TOKEN_REJECTED",
+            actor_user_id=admin.id,
+            actor_username=admin.username,
+            target_type="BULK_FALSE_ALARM",
+            target_ref="BULK_FALSE_ALARM",
             details={
                 "reason_code": reject_reason,
                 "session_id": ctx.session_id,
@@ -1438,18 +1499,94 @@ ALERT_EVENT_TYPES = (
 )
 
 
-def list_security_alerts(db: Session, *, limit: int = 50) -> list[dict[str, object]]:
-    """Query recent security & leak-investigation alert events for the Admin alert panel."""
-    rows = list(
+def _parse_alert_date_bound(raw: str | None, *, end_of_day: bool) -> datetime | None:
+    if raw is None or not raw.strip():
+        return None
+    cleaned = raw.strip()
+    try:
+        if len(cleaned) == 10:
+            parsed_date = date.fromisoformat(cleaned)
+            if end_of_day:
+                return datetime(
+                    parsed_date.year, parsed_date.month, parsed_date.day, 23, 59, 59, 999999,
+                    tzinfo=timezone.utc,
+                )
+            return datetime(parsed_date.year, parsed_date.month, parsed_date.day, tzinfo=timezone.utc)
+        dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError as exc:
+        raise FieldValidationError("date", f"Invalid ISO date filter: {cleaned}") from exc
+
+
+def list_security_alerts(
+    db: Session,
+    *,
+    limit: int = 200,
+    include_acknowledged: bool = False,
+    event_type: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+) -> list[dict[str, object]]:
+    """Query security & leak-investigation alert events without mutating immutable audit logs."""
+    stmt = (
+        select(AuditLog, AlertAcknowledgement)
+        .outerjoin(AlertAcknowledgement, AlertAcknowledgement.audit_log_id == AuditLog.id)
+        .where(AuditLog.event_type.in_(ALERT_EVENT_TYPES))
+    )
+    if not include_acknowledged:
+        stmt = stmt.where(AlertAcknowledgement.id.is_(None))
+    if event_type and event_type.strip():
+        stmt = stmt.where(AuditLog.event_type == event_type.strip())
+    start_dt = _parse_alert_date_bound(date_from, end_of_day=False)
+    end_dt = _parse_alert_date_bound(date_to, end_of_day=True)
+    if start_dt is not None:
+        stmt = stmt.where(AuditLog.created_at >= start_dt)
+    if end_dt is not None:
+        stmt = stmt.where(AuditLog.created_at <= end_dt)
+
+    pairs = list(db.execute(stmt.order_by(AuditLog.id.desc()).limit(limit)).all())
+
+    # Build lightweight read-only correlation maps so sibling events from the same leak report
+    # & paper (e.g. PAPER_LOCKED, SETTER_QUESTIONS_LOCKED, LEAK_REPORTED, INVESTIGATION_CASE_OPENED)
+    # group cleanly into one expandable incident row.
+    case_rows = list(
         db.scalars(
-            select(AuditLog)
-            .where(AuditLog.event_type.in_(ALERT_EVENT_TYPES))
-            .order_by(AuditLog.id.desc())
-            .limit(limit)
+            select(LeakInvestigationCase).options(
+                joinedload(LeakInvestigationCase.leak_report),
+                joinedload(LeakInvestigationCase.primary_paper),
+            )
         ).all()
     )
+    case_map: dict[str, tuple[str | None, str | None]] = {
+        c.public_id: (
+            c.leak_report.public_id if c.leak_report else None,
+            c.primary_paper.public_id if c.primary_paper else None,
+        )
+        for c in case_rows
+    }
+
+    report_rows = list(
+        db.scalars(
+            select(LeakReport).options(
+                joinedload(LeakReport.question),
+                joinedload(LeakReport.paper),
+            )
+        ).all()
+    )
+    report_paper_map: dict[str, str | None] = {
+        r.public_id: (r.paper.public_id if r.paper else None) for r in report_rows
+    }
+    reports_by_q: dict[str, list[tuple[str, str | None, datetime]]] = {}
+    for r in report_rows:
+        if r.question is not None:
+            reports_by_q.setdefault(r.question.public_id, []).append(
+                (r.public_id, r.paper.public_id if r.paper else None, _ensure_utc(r.created_at))  # type: ignore[arg-type]
+            )
+
     alerts: list[dict[str, object]] = []
-    for row in rows:
+    for row, ack in pairs:
         try:
             details = json.loads(row.details_json)
         except Exception:
@@ -1460,8 +1597,53 @@ def list_security_alerts(db: Session, *, limit: int = 50) -> list[dict[str, obje
         paper_pub = details.get("paper_public_id")
         if not paper_pub and row.target_type == "PAPER":
             paper_pub = row.target_ref
+        if not paper_pub:
+            paper_list = details.get("paper_public_ids")
+            if isinstance(paper_list, list) and paper_list:
+                paper_pub = paper_list[0]
+
+        report_pub = (
+            details.get("leak_report_public_id")
+            or details.get("report_public_id")
+            or (row.target_ref if row.target_type == "LEAK_REPORT" else None)
+        )
+        question_pub = details.get("question_public_id") or details.get("trigger_question_public_id")
+
+        if not report_pub and case_pub and case_pub in case_map:
+            mapped_rep, mapped_paper = case_map[case_pub]
+            if mapped_rep:
+                report_pub = mapped_rep
+            if not paper_pub and mapped_paper:
+                paper_pub = mapped_paper
+        if report_pub and not paper_pub and report_pub in report_paper_map:
+            paper_pub = report_paper_map[report_pub]
+
+        if not report_pub and question_pub and question_pub in reports_by_q:
+            row_ts = _ensure_utc(row.created_at)
+            best_rep: str | None = None
+            best_diff = 15.0
+            for cand_rep, cand_paper, cand_ts in reports_by_q[question_pub]:
+                if paper_pub and cand_paper and cand_paper != paper_pub:
+                    continue
+                diff = abs((row_ts - cand_ts).total_seconds())  # type: ignore[operator]
+                if diff <= best_diff:
+                    best_diff = diff
+                    best_rep = cand_rep
+            if best_rep:
+                report_pub = best_rep
+
+        if report_pub and paper_pub:
+            incident_key = f"report:{report_pub}:paper:{paper_pub}"
+        elif report_pub:
+            incident_key = f"report:{report_pub}"
+        elif case_pub and paper_pub:
+            incident_key = f"case:{case_pub}:paper:{paper_pub}"
+        else:
+            incident_key = f"alert:{row.event_hash}"
+
         alerts.append(
             {
+                "alert_id": row.event_hash,
                 "event_type": row.event_type,
                 "reason_code": str(details.get("reason_code", row.event_type)),
                 "actor_username": row.actor_username,
@@ -1472,10 +1654,161 @@ def list_security_alerts(db: Session, *, limit: int = 50) -> list[dict[str, obje
                 "target_ref": row.target_ref,
                 "paper_public_id": paper_pub,
                 "case_public_id": case_pub,
+                "report_public_id": report_pub,
+                "question_public_id": question_pub,
+                "incident_key": incident_key,
                 "investigation_flag": str(
                     details.get("investigation_flag", "NEEDS_INVESTIGATION")
                 ),
                 "created_at": row.created_at,
+                "acknowledged": ack is not None,
+                "acknowledged_by": ack.acknowledged_by_username if ack else None,
+                "acknowledged_at": ack.acknowledged_at if ack else None,
+                "acknowledgement_note": ack.note if ack else None,
             }
         )
     return alerts
+
+
+def get_security_alert_counts(db: Session) -> dict[str, object]:
+    """Return unacknowledged/acknowledged/total alert counts without modifying audit logs."""
+    total_count = int(
+        db.scalar(
+            select(func.count(AuditLog.id)).where(AuditLog.event_type.in_(ALERT_EVENT_TYPES))
+        )
+        or 0
+    )
+    acknowledged_count = int(
+        db.scalar(
+            select(func.count(AlertAcknowledgement.id))
+            .join(AuditLog, AuditLog.id == AlertAcknowledgement.audit_log_id)
+            .where(AuditLog.event_type.in_(ALERT_EVENT_TYPES))
+        )
+        or 0
+    )
+    event_types = list(
+        db.scalars(
+            select(AuditLog.event_type)
+            .where(AuditLog.event_type.in_(ALERT_EVENT_TYPES))
+            .distinct()
+            .order_by(AuditLog.event_type.asc())
+        ).all()
+    )
+    return {
+        "unacknowledged_count": max(0, total_count - acknowledged_count),
+        "acknowledged_count": acknowledged_count,
+        "total_count": total_count,
+        "event_types": event_types,
+    }
+
+
+def acknowledge_security_alerts(
+    db: Session,
+    *,
+    alert_ids: list[str],
+    note: str | None,
+    admin: User,
+    ctx: SessionContext,
+) -> dict[str, object]:
+    """Acknowledge alert events non-destructively (audit log rows, locks, and cases stay intact)."""
+    if admin.role != UserRole.ADMIN:
+        raise ForbiddenError("Only administrators can acknowledge security alerts")
+
+    cleaned_ids: list[str] = []
+    seen: set[str] = set()
+    for raw in alert_ids:
+        item = raw.strip()
+        if item and item not in seen:
+            seen.add(item)
+            cleaned_ids.append(item)
+    if not cleaned_ids:
+        raise FieldValidationError("alert_ids", "At least one alert ID is required")
+
+    cleaned_note = " ".join(note.strip().split()) if note and note.strip() else None
+
+    rows = list(
+        db.scalars(
+            select(AuditLog).where(
+                AuditLog.event_hash.in_(cleaned_ids),
+                AuditLog.event_type.in_(ALERT_EVENT_TYPES),
+            )
+        ).all()
+    )
+    by_hash = {row.event_hash: row for row in rows}
+    missing = [aid for aid in cleaned_ids if aid not in by_hash]
+    if missing:
+        raise NotFoundError(f"Security alert not found: {missing[0]}")
+
+    existing_acks = list(
+        db.scalars(
+            select(AlertAcknowledgement).where(
+                AlertAcknowledgement.audit_log_id.in_([r.id for r in rows])
+            )
+        ).all()
+    )
+    ack_by_log_id = {a.audit_log_id: a for a in existing_acks}
+
+    now = utc_now()
+    acknowledged_count = 0
+    already_acknowledged_count = 0
+    results: list[dict[str, object]] = []
+
+    for aid in cleaned_ids:
+        row = by_hash[aid]
+        existing = ack_by_log_id.get(row.id)
+        if existing is not None:
+            already_acknowledged_count += 1
+            results.append(
+                {
+                    "alert_id": aid,
+                    "acknowledged": True,
+                    "already_acknowledged": True,
+                    "acknowledged_by": existing.acknowledged_by_username,
+                    "acknowledged_at": existing.acknowledged_at,
+                    "note": existing.note,
+                }
+            )
+            continue
+
+        ack = AlertAcknowledgement(
+            public_id=new_uuid(),
+            audit_log_id=row.id,
+            audit_event_hash=row.event_hash,
+            acknowledged_by_user_id=admin.id,
+            acknowledged_by_username=admin.username,
+            note=cleaned_note,
+            acknowledged_at=now,
+        )
+        db.add(ack)
+        record_audit_event(
+            db,
+            event_type="ALERT_ACKNOWLEDGED",
+            actor_user_id=admin.id,
+            actor_username=admin.username,
+            target_type="SECURITY_ALERT",
+            target_ref=row.event_hash,
+            details={
+                "original_event_type": row.event_type,
+                "note": cleaned_note,
+                "session_id": ctx.session_id,
+                "source_ip": ctx.source_ip,
+            },
+        )
+        acknowledged_count += 1
+        results.append(
+            {
+                "alert_id": aid,
+                "acknowledged": True,
+                "already_acknowledged": False,
+                "acknowledged_by": admin.username,
+                "acknowledged_at": now,
+                "note": cleaned_note,
+            }
+        )
+
+    db.commit()
+    return {
+        "acknowledged_count": acknowledged_count,
+        "already_acknowledged_count": already_acknowledged_count,
+        "results": results,
+    }

@@ -105,7 +105,9 @@ export function AdminStepupModal({
                 ? "PAPER_QUESTION_CAP"
                 : scopeType === "INVESTIGATION"
                   ? targetRef ?? "investigation-case"
-                  : paperRef ?? "this paper"}
+                  : scopeType === "BULK_FALSE_ALARM"
+                    ? "BULK_FALSE_ALARM"
+                    : paperRef ?? "this paper"}
             </code>{" "}
             and expires in 10 minutes.
           </p>

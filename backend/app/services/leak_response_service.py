@@ -33,6 +33,7 @@ from app.models import (
     QuestionSecurityStatus,
     QuestionStatus,
     ReleaseStatus,
+    StepupScopeType,
     User,
     UserRole,
 )
@@ -45,6 +46,7 @@ from app.services.exceptions import (
     InvalidStateError,
     NotFoundError,
     RateLimitError,
+    ServiceError,
 )
 from app.services.readiness_service import invalidate_readiness_checks
 from app.services.release_memory import released_paper_store, share_vault
@@ -598,7 +600,12 @@ def report_leak_and_lock(
     )
 
 
-def list_leak_reports(db: Session, *, status_filter: LeakReportStatus | None = None) -> list[LeakReport]:
+def list_leak_reports(
+    db: Session,
+    *,
+    status_filter: LeakReportStatus | None = None,
+    resolved_only: bool = False,
+) -> list[LeakReport]:
     stmt = (
         select(LeakReport)
         .options(
@@ -612,6 +619,8 @@ def list_leak_reports(db: Session, *, status_filter: LeakReportStatus | None = N
     )
     if status_filter is not None:
         stmt = stmt.where(LeakReport.status == status_filter)
+    elif resolved_only:
+        stmt = stmt.where(LeakReport.status != LeakReportStatus.ACTIVE_LOCK)
     return list(db.scalars(stmt).all())
 
 
@@ -1154,6 +1163,110 @@ def unlock_false_alarm(
         "repackaged_package_public_ids": repackaged_pubs,
         "requires_fresh_phase3c_release": True,
         "resolution_reason": report.resolution_reason or "",
+    }
+
+
+def unlock_bulk_false_alarm(
+    db: Session,
+    *,
+    report_public_ids: list[str],
+    reason: str,
+    actor: User,
+    token_scope_type: StepupScopeType | None = None,
+    token_paper_id: int | None = None,
+) -> dict[str, object]:
+    """Apply false-alarm unlock independently per selected lock; one failure never blocks others."""
+    if actor.role != UserRole.ADMIN:
+        raise ForbiddenError("Only administrators can resolve false-alarm locks")
+
+    results: list[dict[str, object]] = []
+    succeeded = 0
+    failed = 0
+
+    for report_pub in report_public_ids:
+        cleaned_pub = report_pub.strip()
+        if not cleaned_pub:
+            continue
+        try:
+            report = db.scalar(
+                select(LeakReport)
+                .options(joinedload(LeakReport.question), joinedload(LeakReport.paper))
+                .where(LeakReport.public_id == cleaned_pub)
+            )
+            if report is None:
+                raise NotFoundError("Leak report not found")
+
+            if token_scope_type == StepupScopeType.PAPER:
+                target_paper = report.paper
+                if target_paper is None and report.question is not None:
+                    papers = _resolve_target_papers(
+                        db, question=report.question, paper_public_id=None
+                    )
+                    target_paper = papers[0] if papers else None
+                if target_paper is None or target_paper.id != token_paper_id:
+                    raise ForbiddenError(
+                        "Step-up edit token rejected (TOKEN_PAPER_SCOPE_MISMATCH)"
+                    )
+
+            res = unlock_false_alarm(
+                db,
+                report_public_id=cleaned_pub,
+                reason=reason,
+                actor=actor,
+            )
+            status_val = res["status"]
+            status_str = (
+                status_val.value if hasattr(status_val, "value") else str(status_val)
+            )
+            results.append(
+                {
+                    "report_public_id": cleaned_pub,
+                    "ok": True,
+                    "status": status_str,
+                    "regenerated_paper_public_ids": list(res["regenerated_paper_public_ids"]),  # type: ignore[arg-type]
+                    "repackaged_package_public_ids": list(res["repackaged_package_public_ids"]),  # type: ignore[arg-type]
+                    "requires_fresh_phase3c_release": bool(
+                        res["requires_fresh_phase3c_release"]
+                    ),
+                    "error": None,
+                }
+            )
+            succeeded += 1
+        except ServiceError as exc:
+            db.rollback()
+            failed += 1
+            results.append(
+                {
+                    "report_public_id": cleaned_pub,
+                    "ok": False,
+                    "status": None,
+                    "regenerated_paper_public_ids": [],
+                    "repackaged_package_public_ids": [],
+                    "requires_fresh_phase3c_release": False,
+                    "error": getattr(exc, "detail", None) or str(exc),
+                }
+            )
+        except Exception as exc:  # pragma: no cover - defensive per-item isolation
+            db.rollback()
+            failed += 1
+            results.append(
+                {
+                    "report_public_id": cleaned_pub,
+                    "ok": False,
+                    "status": None,
+                    "regenerated_paper_public_ids": [],
+                    "repackaged_package_public_ids": [],
+                    "requires_fresh_phase3c_release": False,
+                    "error": str(exc) or "Unexpected error unlocking report",
+                }
+            )
+
+    return {
+        "total_requested": len(results),
+        "succeeded_count": succeeded,
+        "failed_count": failed,
+        "reason": reason.strip(),
+        "results": results,
     }
 
 

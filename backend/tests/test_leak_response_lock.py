@@ -52,13 +52,14 @@ def _create_and_approve_question(
     setter_password: str,
     topic_id: int,
     text: str,
+    difficulty: str = "MEDIUM",
     replaces_question_public_id: str | None = None,
     approve: bool = True,
 ) -> dict:
     login_client(client, setter_username, setter_password)
     payload: dict[str, object] = {
         "topic_id": topic_id,
-        "difficulty": "MEDIUM",
+        "difficulty": difficulty,
         "text": text,
         "option_a": f"Alpha option for {uuid.uuid4().hex[:6]}",
         "option_b": f"Beta option for {uuid.uuid4().hex[:6]}",
@@ -554,6 +555,7 @@ def test_6_replacement_plus_admin_approval_unlocks_while_setter_or_invalid_fails
         setter_username=setter.username,
         setter_password=setter_pw,
         topic_id=leaked_q.topic_id,
+        difficulty=leaked_q.difficulty.value,
         text="Replacement question still pending approval should not unlock paper?",
         replaces_question_public_id=leaked_q.public_id,
         approve=False,
@@ -960,6 +962,7 @@ def test_11_e2e_share_lock_to_replacement_repackage_and_fresh_release_resume(
         setter_username=setter.username,
         setter_password=setter_pw,
         topic_id=leaked_q.topic_id,
+        difficulty=leaked_q.difficulty.value,
         text="Brand new clean replacement question after leak incident?",
         replaces_question_public_id=leaked_q.public_id,
         approve=True,

@@ -80,6 +80,53 @@ class UnlockFalseAlarmRequest(BaseModel):
         return cleaned
 
 
+class BulkFalseAlarmRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    report_public_ids: list[str] = Field(min_length=1, max_length=100)
+    reason: str = Field(min_length=5, max_length=1000)
+
+    @field_validator("report_public_ids")
+    @classmethod
+    def _clean_ids(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in value:
+            item = raw.strip()
+            if item and item not in seen:
+                seen.add(item)
+                cleaned.append(item)
+        if not cleaned:
+            raise ValueError("At least one leak report ID is required")
+        return cleaned
+
+    @field_validator("reason")
+    @classmethod
+    def _clean_reason(cls, value: str) -> str:
+        cleaned = " ".join(value.strip().split())
+        if len(cleaned) < 5:
+            raise ValueError("Bulk false-alarm unlock requires a written reason of at least 5 characters")
+        return cleaned
+
+
+class BulkFalseAlarmItemResultOut(BaseModel):
+    report_public_id: str
+    ok: bool
+    status: str | None = None
+    regenerated_paper_public_ids: list[str] = Field(default_factory=list)
+    repackaged_package_public_ids: list[str] = Field(default_factory=list)
+    requires_fresh_phase3c_release: bool = False
+    error: str | None = None
+
+
+class BulkFalseAlarmResultOut(BaseModel):
+    total_requested: int
+    succeeded_count: int
+    failed_count: int
+    reason: str
+    results: list[BulkFalseAlarmItemResultOut]
+
+
 class DecoySharePayloadOut(BaseModel):
     """Share payload containing only a neutral reference and decoy message (never question text/options/answers)."""
 

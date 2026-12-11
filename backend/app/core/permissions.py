@@ -179,6 +179,56 @@ require_setter = require_roles(UserRole.SETTER)
 require_authenticated = require_roles(UserRole.SETTER, UserRole.ADMIN)
 
 
+def require_admin_deny_candidate(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> User:
+    """Enforce ADMIN role while explicitly returning 403 for authenticated candidates (vs 401 anon)."""
+    settings = get_settings()
+    token = request.cookies.get(settings.cookie_name)
+    if not token:
+        cand_cookie = request.cookies.get(settings.candidate_cookie_name)
+        if cand_cookie:
+            from app.services.cbt_service import compute_session_token_hmac
+
+            tok_hmac = compute_session_token_hmac(cand_cookie)
+            cand_sess = db.scalar(
+                select(CandidateSession).where(
+                    CandidateSession.session_token_hmac == tok_hmac,
+                    CandidateSession.is_active.is_(True),
+                )
+            )
+            now = datetime.now(timezone.utc)
+            if cand_sess is not None and _as_utc(cand_sess.expires_at) > now:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Candidates are not permitted to perform admin actions",
+                )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+        )
+    user = get_current_user(request, db)
+    if user.role != UserRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Insufficient permissions",
+        )
+    return require_admin(request, user, db)
+
+
+def session_context_from_request(request: Request) -> SessionContext:
+    """Read SessionContext populated by `get_current_user` without adding a duplicate auth dependency."""
+    settings = get_settings()
+    return SessionContext(
+        session_id=getattr(request.state, "session_id", None),
+        source_ip=getattr(request.state, "source_ip", None)
+        or resolve_client_ip(request, settings),
+        device_fingerprint=getattr(request.state, "device_fingerprint", None)
+        or resolve_device_fingerprint(request),
+    )
+
+
 def require_key_custodian(
     current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),

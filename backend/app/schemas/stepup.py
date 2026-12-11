@@ -81,6 +81,7 @@ class QuestionEditHistoryOut(BaseModel):
 
 
 class AdminSecurityAlertOut(BaseModel):
+    alert_id: str
     event_type: str
     reason_code: str
     actor_username: str
@@ -91,5 +92,47 @@ class AdminSecurityAlertOut(BaseModel):
     target_ref: str
     paper_public_id: str | None = None
     case_public_id: str | None = None
+    report_public_id: str | None = None
+    question_public_id: str | None = None
+    incident_key: str
     investigation_flag: str
     created_at: datetime
+    acknowledged: bool = False
+    acknowledged_by: str | None = None
+    acknowledged_at: datetime | None = None
+    acknowledgement_note: str | None = None
+
+
+class AlertSingleAcknowledgeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    note: str | None = Field(default=None, max_length=500)
+
+
+class AlertAcknowledgeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    alert_ids: list[str] = Field(min_length=1, max_length=200)
+    note: str | None = Field(default=None, max_length=500)
+
+
+class AlertAcknowledgeItemResultOut(BaseModel):
+    alert_id: str
+    acknowledged: bool
+    already_acknowledged: bool
+    acknowledged_by: str | None = None
+    acknowledged_at: datetime | None = None
+    note: str | None = None
+
+
+class AlertAcknowledgeBatchOut(BaseModel):
+    acknowledged_count: int
+    already_acknowledged_count: int
+    results: list[AlertAcknowledgeItemResultOut]
+
+
+class AdminSecurityAlertCountsOut(BaseModel):
+    unacknowledged_count: int
+    acknowledged_count: int
+    total_count: int
+    event_types: list[str]

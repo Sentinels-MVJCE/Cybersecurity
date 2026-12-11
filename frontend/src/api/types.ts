@@ -1156,7 +1156,7 @@ export interface TotpEnrollConfirm {
   one_time_notice: string;
 }
 
-export type StepupScopeType = "PAPER" | "PAPER_CAP" | "INVESTIGATION";
+export type StepupScopeType = "PAPER" | "PAPER_CAP" | "INVESTIGATION" | "BULK_FALSE_ALARM";
 
 export interface StepupIssueResponse {
   edit_token: string;
@@ -1169,6 +1169,7 @@ export interface StepupIssueResponse {
 }
 
 export interface AdminSecurityAlert {
+  alert_id?: string;
   event_type: string;
   reason_code: string;
   actor_username: string;
@@ -1179,8 +1180,55 @@ export interface AdminSecurityAlert {
   target_ref: string;
   paper_public_id?: string | null;
   case_public_id?: string | null;
+  report_public_id?: string | null;
+  question_public_id?: string | null;
+  incident_key?: string;
   investigation_flag: string;
   created_at: string;
+  acknowledged?: boolean;
+  acknowledged_by?: string | null;
+  acknowledged_at?: string | null;
+  acknowledgement_note?: string | null;
+}
+
+export interface AdminSecurityAlertCounts {
+  unacknowledged_count: number;
+  acknowledged_count: number;
+  total_count: number;
+  event_types: string[];
+}
+
+export interface AlertAcknowledgeItemResult {
+  alert_id: string;
+  acknowledged: boolean;
+  already_acknowledged: boolean;
+  acknowledged_by: string | null;
+  acknowledged_at: string | null;
+  note: string | null;
+}
+
+export interface AlertAcknowledgeBatchResult {
+  acknowledged_count: number;
+  already_acknowledged_count: number;
+  results: AlertAcknowledgeItemResult[];
+}
+
+export interface BulkFalseAlarmItemResult {
+  report_public_id: string;
+  ok: boolean;
+  status: string | null;
+  regenerated_paper_public_ids: string[];
+  repackaged_package_public_ids: string[];
+  requires_fresh_phase3c_release: boolean;
+  error: string | null;
+}
+
+export interface BulkFalseAlarmResult {
+  total_requested: number;
+  succeeded_count: number;
+  failed_count: number;
+  reason: string;
+  results: BulkFalseAlarmItemResult[];
 }
 
 export type LeakSetterScopeValue =

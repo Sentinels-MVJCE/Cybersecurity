@@ -3,6 +3,7 @@
 from app.models.entities import (
     ActiveExamRecoveryPolicy,
     AdminEditToken,
+    AlertAcknowledgement,
     AdminRecoveryCode,
     AdminTotpCredential,
     AnswerKeyCustodianApproval,
@@ -97,6 +98,7 @@ from app.models.entities import (
 __all__ = [
     "ActiveExamRecoveryPolicy",
     "AdminEditToken",
+    "AlertAcknowledgement",
     "AdminRecoveryCode",
     "AdminTotpCredential",
     "AnswerKeyCustodianApproval",

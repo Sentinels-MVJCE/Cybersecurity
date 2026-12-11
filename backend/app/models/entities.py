@@ -123,6 +123,7 @@ class StepupScopeType(str, enum.Enum):
     PAPER = "PAPER"
     PAPER_CAP = "PAPER_CAP"
     INVESTIGATION = "INVESTIGATION"
+    BULK_FALSE_ALARM = "BULK_FALSE_ALARM"
 
 
 class RecoveryStatus(str, enum.Enum):
@@ -2720,4 +2721,32 @@ class SetterLimitViolation(Base):
     resolver: Mapped["User | None"] = relationship(foreign_keys=[resolved_by])
     investigation_case: Mapped["LeakInvestigationCase | None"] = relationship(
         foreign_keys=[investigation_case_id]
+    )
+
+
+class AlertAcknowledgement(Base):
+    """Non-destructive admin acknowledgement record for immutable audit-based security alerts."""
+
+    __tablename__ = "alert_acknowledgements"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    audit_log_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("audit_logs.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    audit_event_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    acknowledged_by_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    acknowledged_by_username: Mapped[str] = mapped_column(String(64), nullable=False)
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    acknowledged_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False, index=True
+    )
+
+    audit_log: Mapped["AuditLog"] = relationship(foreign_keys=[audit_log_id])
+    acknowledged_by_user: Mapped["User | None"] = relationship(
+        foreign_keys=[acknowledged_by_user_id]
     )

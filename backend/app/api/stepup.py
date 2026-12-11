@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Header, Query, status
+from fastapi import APIRouter, Depends, Header, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.serializers import handle_service_error, to_question_out
 from app.core.db import get_db
-from app.core.permissions import SessionContext, get_session_context, require_admin
+from app.core.permissions import (
+    SessionContext,
+    get_session_context,
+    require_admin,
+    require_admin_deny_candidate,
+    session_context_from_request,
+)
 from app.models import StepupScopeType, User
 from app.schemas.question import QuestionCreate, QuestionOut, QuestionUpdate
 from app.schemas.stepup import (
+    AdminSecurityAlertCountsOut,
     AdminSecurityAlertOut,
+    AlertAcknowledgeBatchOut,
+    AlertAcknowledgeRequest,
+    AlertSingleAcknowledgeRequest,
     PaperQuestionCapOut,
     PaperQuestionCapUpdateRequest,
     QuestionEditHistoryOut,
@@ -29,6 +39,11 @@ router = APIRouter(
     prefix="/api/admin",
     tags=["admin-stepup"],
     dependencies=[Depends(require_admin)],
+)
+
+alerts_router = APIRouter(
+    prefix="/api/admin",
+    tags=["admin-security-alerts"],
 )
 
 
@@ -240,10 +255,79 @@ def get_question_edit_history(
     ]
 
 
-@router.get("/security-alerts", response_model=list[AdminSecurityAlertOut])
+@alerts_router.get("/security-alerts", response_model=list[AdminSecurityAlertOut])
 def get_admin_security_alerts(
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=200, ge=1, le=500),
+    include_acknowledged: bool = Query(default=False),
+    event_type: str | None = Query(default=None, max_length=80),
+    date_from: str | None = Query(default=None, max_length=40),
+    date_to: str | None = Query(default=None, max_length=40),
+    _admin: User = Depends(require_admin_deny_candidate),
     db: Session = Depends(get_db),
 ) -> list[AdminSecurityAlertOut]:
-    items = stepup_service.list_security_alerts(db, limit=limit)
-    return [AdminSecurityAlertOut(**item) for item in items]  # type: ignore[arg-type]
+    try:
+        items = stepup_service.list_security_alerts(
+            db,
+            limit=limit,
+            include_acknowledged=include_acknowledged,
+            event_type=event_type,
+            date_from=date_from,
+            date_to=date_to,
+        )
+        return [AdminSecurityAlertOut(**item) for item in items]  # type: ignore[arg-type]
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@alerts_router.get("/security-alerts/counts", response_model=AdminSecurityAlertCountsOut)
+def get_admin_security_alert_counts(
+    _admin: User = Depends(require_admin_deny_candidate),
+    db: Session = Depends(get_db),
+) -> AdminSecurityAlertCountsOut:
+    return AdminSecurityAlertCountsOut(**stepup_service.get_security_alert_counts(db))  # type: ignore[arg-type]
+
+
+@alerts_router.post("/security-alerts/acknowledge", response_model=AlertAcknowledgeBatchOut)
+def acknowledge_admin_security_alerts_batch(
+    payload: AlertAcknowledgeRequest,
+    request: Request,
+    current_admin: User = Depends(require_admin_deny_candidate),
+    db: Session = Depends(get_db),
+) -> AlertAcknowledgeBatchOut:
+    try:
+        ctx = session_context_from_request(request)
+        res = stepup_service.acknowledge_security_alerts(
+            db,
+            alert_ids=payload.alert_ids,
+            note=payload.note,
+            admin=current_admin,
+            ctx=ctx,
+        )
+        return AlertAcknowledgeBatchOut(**res)  # type: ignore[arg-type]
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@alerts_router.post(
+    "/security-alerts/{alert_id}/acknowledge",
+    response_model=AlertAcknowledgeBatchOut,
+)
+def acknowledge_single_admin_security_alert(
+    alert_id: str,
+    request: Request,
+    payload: AlertSingleAcknowledgeRequest | None = None,
+    current_admin: User = Depends(require_admin_deny_candidate),
+    db: Session = Depends(get_db),
+) -> AlertAcknowledgeBatchOut:
+    try:
+        ctx = session_context_from_request(request)
+        res = stepup_service.acknowledge_security_alerts(
+            db,
+            alert_ids=[alert_id],
+            note=payload.note if payload else None,
+            admin=current_admin,
+            ctx=ctx,
+        )
+        return AlertAcknowledgeBatchOut(**res)  # type: ignore[arg-type]
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc

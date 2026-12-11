@@ -136,6 +136,7 @@ def create_app() -> FastAPI:
     app.include_router(cbt_admin.router)
     app.include_router(leak_reports.router)
     app.include_router(stepup.router)
+    app.include_router(stepup.alerts_router)
     app.include_router(investigations.router)
     app.include_router(quarantine.router)
     app.include_router(recovery.router)

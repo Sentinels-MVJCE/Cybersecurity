@@ -1144,10 +1144,16 @@ export function reportQuestionLeak(payload: {
 }
 
 export function fetchLeakReports(
-  statusFilter?: import("./types").LeakReportStatus
+  statusFilter?: import("./types").LeakReportStatus,
+  resolvedOnly?: boolean
 ): Promise<import("./types").LeakReportInfo[]> {
-  const qs = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : "";
-  return request<import("./types").LeakReportInfo[]>(`/api/admin/leak-reports${qs}`);
+  const params = new URLSearchParams();
+  if (statusFilter) params.set("status", statusFilter);
+  if (resolvedOnly) params.set("resolved_only", "true");
+  const qs = params.toString();
+  return request<import("./types").LeakReportInfo[]>(
+    `/api/admin/leak-reports${qs ? `?${qs}` : ""}`
+  );
 }
 
 export function manualLockPaper(
@@ -1242,8 +1248,78 @@ export function issueAdminStepupToken(payload: {
   });
 }
 
-export function fetchAdminSecurityAlerts(): Promise<import("./types").AdminSecurityAlert[]> {
-  return request<import("./types").AdminSecurityAlert[]>("/api/admin/security-alerts");
+export function bulkUnlockLeakFalseAlarm(
+  reportPublicIds: string[],
+  reason: string,
+  editToken?: string
+): Promise<import("./types").BulkFalseAlarmResult> {
+  return request<import("./types").BulkFalseAlarmResult>(
+    "/api/admin/leak-reports/bulk-false-alarm",
+    {
+      method: "POST",
+      headers: editToken ? { "X-Admin-Edit-Token": editToken } : undefined,
+      body: JSON.stringify({
+        report_public_ids: reportPublicIds,
+        reason,
+      }),
+    }
+  );
+}
+
+export function fetchAdminSecurityAlerts(params?: {
+  includeAcknowledged?: boolean;
+  eventType?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  limit?: number;
+}): Promise<import("./types").AdminSecurityAlert[]> {
+  const qs = new URLSearchParams();
+  if (params?.includeAcknowledged) qs.set("include_acknowledged", "true");
+  if (params?.eventType) qs.set("event_type", params.eventType);
+  if (params?.dateFrom) qs.set("date_from", params.dateFrom);
+  if (params?.dateTo) qs.set("date_to", params.dateTo);
+  if (params?.limit) qs.set("limit", String(params.limit));
+  const query = qs.toString();
+  return request<import("./types").AdminSecurityAlert[]>(
+    `/api/admin/security-alerts${query ? `?${query}` : ""}`
+  );
+}
+
+export function fetchAdminSecurityAlertCounts(): Promise<
+  import("./types").AdminSecurityAlertCounts
+> {
+  return request<import("./types").AdminSecurityAlertCounts>("/api/admin/security-alerts/counts");
+}
+
+export function acknowledgeSecurityAlerts(
+  alertIds: string[],
+  note?: string
+): Promise<import("./types").AlertAcknowledgeBatchResult> {
+  return request<import("./types").AlertAcknowledgeBatchResult>(
+    "/api/admin/security-alerts/acknowledge",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        alert_ids: alertIds,
+        ...(note && note.trim() ? { note: note.trim() } : {}),
+      }),
+    }
+  );
+}
+
+export function acknowledgeSingleSecurityAlert(
+  alertId: string,
+  note?: string
+): Promise<import("./types").AlertAcknowledgeBatchResult> {
+  return request<import("./types").AlertAcknowledgeBatchResult>(
+    `/api/admin/security-alerts/${encodeURIComponent(alertId)}/acknowledge`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        ...(note && note.trim() ? { note: note.trim() } : {}),
+      }),
+    }
+  );
 }
 
 export function adminInsertPaperQuestion(

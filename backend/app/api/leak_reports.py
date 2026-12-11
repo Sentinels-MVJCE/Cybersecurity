@@ -17,10 +17,14 @@ from app.core.permissions import (
     get_current_candidate_session,
     get_session_context,
     require_admin,
+    require_admin_deny_candidate,
+    session_context_from_request,
 )
 from app.models import LeakReport, LeakReportStatus, Paper, PaperQuestion, StepupScopeType, User
 from app.schemas.leak_response import (
     AdminManualLockRequest,
+    BulkFalseAlarmRequest,
+    BulkFalseAlarmResultOut,
     DecoySharePayloadOut,
     LeakReportCreateRequest,
     LeakReportOut,
@@ -155,10 +159,13 @@ def submit_leak_report(
 @router.get("/api/admin/leak-reports", response_model=list[LeakReportOut])
 def admin_list_leak_reports(
     status_filter: LeakReportStatus | None = Query(default=None, alias="status"),
+    resolved_only: bool = Query(default=False),
     _admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> list[LeakReportOut]:
-    rows = leak_response_service.list_leak_reports(db, status_filter=status_filter)
+    rows = leak_response_service.list_leak_reports(
+        db, status_filter=status_filter, resolved_only=resolved_only
+    )
     return [_to_leak_report_out(r) for r in rows]
 
 
@@ -366,5 +373,37 @@ def admin_unlock_false_alarm(
             actor=current_admin,
         )
         return LeakUnlockResultOut(**res)  # type: ignore[arg-type]
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
+
+
+@router.post(
+    "/api/admin/leak-reports/bulk-false-alarm",
+    response_model=BulkFalseAlarmResultOut,
+)
+def admin_bulk_unlock_false_alarm(
+    payload: BulkFalseAlarmRequest,
+    request: Request,
+    current_admin: User = Depends(require_admin_deny_candidate),
+    x_admin_edit_token: str | None = Header(default=None, alias="X-Admin-Edit-Token"),
+    db: Session = Depends(get_db),
+) -> BulkFalseAlarmResultOut:
+    try:
+        ctx = session_context_from_request(request)
+        tok = stepup_service.require_bulk_or_paper_edit_token(
+            db,
+            admin=current_admin,
+            ctx=ctx,
+            raw_token=x_admin_edit_token,
+        )
+        res = leak_response_service.unlock_bulk_false_alarm(
+            db,
+            report_public_ids=payload.report_public_ids,
+            reason=payload.reason,
+            actor=current_admin,
+            token_scope_type=tok.scope_type,
+            token_paper_id=tok.paper_id,
+        )
+        return BulkFalseAlarmResultOut(**res)  # type: ignore[arg-type]
     except ServiceError as exc:
         raise handle_service_error(exc) from exc
