@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -21,6 +21,7 @@ from app.models import (
     ExamCandidate,
     ExamPackage,
     ExamSessionStatus,
+    LeakInvestigationCase,
     LeakReport,
     LeakReportSource,
     LeakReportStatus,
@@ -37,7 +38,7 @@ from app.models import (
 )
 from app.models.entities import new_uuid, utc_now
 from app.security.audit import record_audit_event
-from app.services import answer_key_service, fingerprint_service, package_service
+from app.services import answer_key_service, fingerprint_service, package_service, stepup_service
 from app.services.exceptions import (
     FieldValidationError,
     ForbiddenError,
@@ -145,8 +146,6 @@ def report_leak_and_lock(
         )
         if var is None:
             raise ForbiddenError("Candidate has no assigned variant")
-        import json
-
         allowed_refs = set(json.loads(var.question_order_json))
         if question.public_id not in allowed_refs:
             raise ForbiddenError("Candidate is not authorized to report that question")
@@ -234,33 +233,129 @@ def report_leak_and_lock(
             retry_after_seconds=settings.leak_report_window_seconds,
         )
 
-    # 3. Execute lock + wipe + revoke + audit inside ONE transaction
+    # 3. Execute lock + wipe + revoke + setter-scoped expansion + audit inside ONE transaction
+    from app.services import quarantine_service
+
+    target_setter_id = question.author_user_id or question.setter_id
+    target_setter = db.get(User, target_setter_id)
+    target_setter_username = target_setter.username if target_setter else "unknown"
+    effective_scope, _, _ = stepup_service.get_effective_leak_setter_scope(db)
+
     question.status = QuestionStatus.LEAKED
     question.updated_at = now
     if getattr(question, "security_status", None) == QuestionSecurityStatus.ACTIVE:
-        from app.services import quarantine_service
-
         quarantine_service.transition_question_security_status(
             db,
             question=question,
             target_status=QuestionSecurityStatus.SUSPECTED,
             actor=reporter_user,
-            reason=f"Share-Tripwire / Leak lock ({source.value}): {clean_reason}",
+            reason=(
+                f"Setter-scoped security precaution ({effective_scope}; needs investigation; "
+                f"not proof of guilt) ({source.value}): {clean_reason}"
+            ),
             paper_id=target_papers[0].id if target_papers else None,
             allow_system_suspected=True,
         )
 
+    setter_locked_questions: dict[int, Question] = {question.id: question}
+    papers_by_id: dict[int, Paper] = {p.id: p for p in target_papers}
+
+    if effective_scope in {"SETTER_IN_AFFECTED_PAPERS", "SETTER_ALL_QUESTIONS"}:
+        if effective_scope == "SETTER_IN_AFFECTED_PAPERS":
+            if papers_by_id:
+                scope_questions = list(
+                    db.scalars(
+                        select(Question)
+                        .join(PaperQuestion, PaperQuestion.question_id == Question.id)
+                        .where(
+                            PaperQuestion.paper_id.in_(list(papers_by_id.keys())),
+                            or_(
+                                Question.setter_id == target_setter_id,
+                                Question.author_user_id == target_setter_id,
+                            ),
+                        )
+                        .order_by(Question.id.asc())
+                    )
+                    .unique()
+                    .all()
+                )
+            else:
+                scope_questions = []
+        else:
+            scope_questions = list(
+                db.scalars(
+                    select(Question)
+                    .where(
+                        or_(
+                            Question.setter_id == target_setter_id,
+                            Question.author_user_id == target_setter_id,
+                        ),
+                        Question.status != QuestionStatus.REJECTED,
+                    )
+                    .order_by(Question.id.asc())
+                )
+                .unique()
+                .all()
+            )
+
+        for sq in scope_questions:
+            setter_locked_questions[sq.id] = sq
+            if sq.id != question.id and sq.status != QuestionStatus.LEAKED:
+                sq.status = QuestionStatus.LOCKED
+                sq.updated_at = now
+            if getattr(sq, "security_status", None) == QuestionSecurityStatus.ACTIVE:
+                quarantine_service.transition_question_security_status(
+                    db,
+                    question=sq,
+                    target_status=QuestionSecurityStatus.SUSPECTED,
+                    actor=reporter_user,
+                    reason=(
+                        f"Setter-scoped security precaution for {target_setter_username} "
+                        f"({effective_scope}; needs investigation; not proof of guilt): {clean_reason}"
+                    ),
+                    paper_id=target_papers[0].id if target_papers else None,
+                    allow_system_suspected=True,
+                )
+
+        # Expand locks ONLY to other non-superseded papers containing the locked setter questions
+        extra_papers = list(
+            db.scalars(
+                select(Paper)
+                .join(PaperQuestion, PaperQuestion.paper_id == Paper.id)
+                .where(
+                    PaperQuestion.question_id.in_(list(setter_locked_questions.keys())),
+                    Paper.recovery_status != "SUPERSEDED",
+                )
+                .order_by(Paper.id.asc())
+            )
+            .unique()
+            .all()
+        )
+        for ep in extra_papers:
+            papers_by_id[ep.id] = ep
+
+    ordered_target_papers = sorted(papers_by_id.values(), key=lambda p: p.id)
+
     locked_papers: list[str] = []
+    locked_paper_ids: list[int] = []
     revoked_pkg_pubs: list[str] = []
     invalidated_releases = 0
     revoked_auth_codes = 0
     primary_session_id: int | None = None
 
-    for paper in target_papers:
+    for paper in ordered_target_papers:
         paper.leak_status = "LEAK_LOCKED"
         paper.leak_locked_at = now
         paper.leak_lock_reason = clean_reason
+        paper.is_paper_leaked = True
+        paper.paper_leaked_at = paper.paper_leaked_at or now
+        paper.paper_leaked_by_username = paper.paper_leaked_by_username or reporter_username
+        paper.paper_leak_reason = paper.paper_leak_reason or clean_reason
+        paper.leaked_question_public_id = paper.leaked_question_public_id or question.public_id
+        paper.leaked_setter_username = paper.leaked_setter_username or target_setter_username
+        paper.leak_source = paper.leak_source or source.value
         locked_papers.append(paper.public_id)
+        locked_paper_ids.append(paper.id)
 
         # Lock ALL other questions in that paper (keep LEAKED question LEAKED)
         pq_questions = list(
@@ -365,11 +460,18 @@ def report_leak_and_lock(
                 "source": source.value,
                 "question_public_id": question.public_id,
                 "paper_public_id": paper.public_id,
+                "unique_paper_key": paper.unique_paper_key,
+                "paper_leaked": True,
                 "locked_other_questions": locked_q_count,
                 "reason": clean_reason,
+                "investigation_flag": "NEEDS_INVESTIGATION",
             },
         )
 
+    setter_q_refs = [
+        setter_locked_questions[qid].public_id
+        for qid in sorted(setter_locked_questions.keys())
+    ]
     inv_flag = (
         "NEEDS_INVESTIGATION"
         if source == LeakReportSource.CANDIDATE_CLICK
@@ -383,12 +485,16 @@ def report_leak_and_lock(
         reporter_username=reporter_username,
         source=source,
         question_id=question.id,
-        paper_id=target_papers[0].id if target_papers else None,
+        paper_id=ordered_target_papers[0].id if ordered_target_papers else None,
         paper_ref_key=paper_ref_key,
         session_id=primary_session_id,
         client_request_id=client_request_id.strip(),
         reason=clean_reason,
         investigation_flag=inv_flag,
+        leak_setter_scope=effective_scope,
+        affected_setter_username=target_setter_username,
+        locked_setter_questions_count=len(setter_q_refs),
+        locked_paper_public_ids_json=json.dumps(locked_papers),
         status=LeakReportStatus.ACTIVE_LOCK,
         created_at=now,
     )
@@ -410,11 +516,31 @@ def report_leak_and_lock(
             _load_report(db, replay.id),
             True,
             {
-                "locked_papers_count": len(target_papers),
+                "locked_papers_count": len(ordered_target_papers),
                 "revoked_packages_count": 0,
                 "invalidated_releases_count": 0,
             },
         )
+
+    record_audit_event(
+        db,
+        event_type="SETTER_QUESTIONS_LOCKED",
+        actor_user_id=actor_uid,
+        actor_username=reporter_username,
+        target_type="USER",
+        target_ref=target_setter_username,
+        details={
+            "setter_id": target_setter_id,
+            "setter_username": target_setter_username,
+            "scope": effective_scope,
+            "question_refs": setter_q_refs,
+            "count": len(setter_q_refs),
+            "paper_ids": locked_paper_ids,
+            "paper_public_ids": locked_papers,
+            "trigger_question_public_id": question.public_id,
+            "investigation_flag": "NEEDS_INVESTIGATION",
+        },
+    )
 
     record_audit_event(
         db,
@@ -426,7 +552,10 @@ def report_leak_and_lock(
         details={
             "reporter": reporter_username,
             "source": source.value,
+            "scope": effective_scope,
+            "setter_username": target_setter_username,
             "investigation_flag": inv_flag,
+            "setter_precaution_status": "NEEDS_INVESTIGATION",
             "question_public_id": question.public_id,
             "paper_public_ids": locked_papers,
         },
@@ -517,6 +646,7 @@ def _regenerate_paper_swapping_question(
 
     now = utc_now()
     new_paper_pub = new_uuid()
+    new_ver = int(getattr(old_paper, "version_number", 1) or 1) + 1
     new_paper = Paper(
         public_id=new_paper_pub,
         batch_id=old_paper.batch_id,
@@ -527,6 +657,9 @@ def _regenerate_paper_swapping_question(
         manifest_json="{}",
         fingerprint_sha256="0" * 64,
         leak_status="NONE",
+        version_number=new_ver,
+        supersedes_paper_id=old_paper.id,
+        recovery_status="RECOVERED",
     )
     if old_paper.batch_id is not None:
         batch = db.scalar(
@@ -592,6 +725,11 @@ def _regenerate_paper_swapping_question(
     )
     new_paper.manifest_json = fp.manifest_json
     new_paper.fingerprint_sha256 = fp.fingerprint_sha256
+    new_paper.unique_paper_key = fingerprint_service.build_unique_paper_key(
+        paper_public_id=new_paper_pub,
+        fingerprint_sha256=fp.fingerprint_sha256,
+        paper_content_hash=new_paper.paper_content_hash,
+    )
 
     for pos, q in enumerate(ordered_questions, start=1):
         db.add(PaperQuestion(paper_id=new_paper.id, question_id=q.id, position=pos))
@@ -719,6 +857,7 @@ def unlock_with_replacement(
             actor=actor,
         )
         old_paper.leak_status = "REPLACED_UNLOCKED"
+        old_paper.recovery_status = "SUPERSEDED"
         regenerated_paper_pubs.append(new_paper.public_id)
 
         assignments = list(
@@ -803,6 +942,14 @@ def unlock_with_replacement(
         },
     )
     db.commit()
+    from app.services import violation_detector_service
+
+    for rp_pub in regenerated_paper_pubs:
+        rp_id = db.scalar(select(Paper.id).where(Paper.public_id == rp_pub))
+        if rp_id is not None:
+            violation_detector_service.detect_violations_for_paper_safe(
+                int(rp_id), "PAPER_REGENERATION"
+            )
 
     # Repackage affected assignments cleanly into v(N+1) SEP3B packages; Phase 3C release stays REVOKED until re-released
     repackaged_pubs: list[str] = []
@@ -876,11 +1023,31 @@ def unlock_false_alarm(
                 clear_false_alarm_metadata=True,
             )
 
-    target_papers = (
-        [report.paper]
-        if report.paper is not None
-        else _resolve_target_papers(db, question=report.question, paper_public_id=None)
-    )
+    if report.locked_paper_public_ids_json:
+        try:
+            pub_list = json.loads(report.locked_paper_public_ids_json)
+        except Exception:
+            pub_list = []
+        if pub_list:
+            target_papers = list(
+                db.scalars(
+                    select(Paper).where(Paper.public_id.in_(pub_list)).order_by(Paper.id.asc())
+                ).all()
+            )
+        else:
+            target_papers = (
+                [report.paper]
+                if report.paper is not None
+                else _resolve_target_papers(db, question=report.question, paper_public_id=None)
+            )
+    else:
+        target_papers = (
+            [report.paper]
+            if report.paper is not None
+            else _resolve_target_papers(db, question=report.question, paper_public_id=None)
+        )
+
+    from app.services import quarantine_service
 
     affected_assignments_info: list[tuple[str, str]] = []
     paper_pubs: list[str] = []
@@ -888,6 +1055,13 @@ def unlock_false_alarm(
         paper.leak_status = "NONE"
         paper.leak_locked_at = None
         paper.leak_lock_reason = None
+        paper.is_paper_leaked = False
+        paper.paper_leaked_at = None
+        paper.paper_leaked_by_username = None
+        paper.paper_leak_reason = None
+        paper.leaked_question_public_id = None
+        paper.leaked_setter_username = None
+        paper.leak_source = None
         paper_pubs.append(paper.public_id)
 
         locked_others = list(
@@ -903,6 +1077,23 @@ def unlock_false_alarm(
         for q_other in locked_others:
             q_other.status = QuestionStatus.APPROVED
             q_other.updated_at = now
+            if q_other.security_status == QuestionSecurityStatus.SUSPECTED:
+                other_q_active = db.scalar(
+                    select(LeakReport.id).where(
+                        LeakReport.question_id == q_other.id,
+                        LeakReport.id != report.id,
+                        LeakReport.status == LeakReportStatus.ACTIVE_LOCK,
+                    )
+                )
+                if other_q_active is None:
+                    quarantine_service.transition_question_security_status(
+                        db,
+                        question=q_other,
+                        target_status=QuestionSecurityStatus.ACTIVE,
+                        actor=actor,
+                        reason=f"False-alarm leak unlock: {reason.strip()}",
+                        clear_false_alarm_metadata=True,
+                    )
 
         assignments = list(
             db.scalars(
@@ -964,3 +1155,70 @@ def unlock_false_alarm(
         "requires_fresh_phase3c_release": True,
         "resolution_reason": report.resolution_reason or "",
     }
+
+
+def list_leaked_papers(db: Session) -> list[dict[str, object]]:
+    """List all papers currently or historically flagged PAPER LEAKED / LEAK_LOCKED for Admin report view."""
+    papers = list(
+        db.scalars(
+            select(Paper)
+            .where(or_(Paper.is_paper_leaked.is_(True), Paper.leak_status == "LEAK_LOCKED"))
+            .order_by(Paper.paper_leaked_at.desc(), Paper.id.desc())
+        ).all()
+    )
+    results: list[dict[str, object]] = []
+    for p in papers:
+        inv_case = db.scalar(
+            select(LeakInvestigationCase)
+            .where(
+                or_(
+                    LeakInvestigationCase.primary_paper_id == p.id,
+                    LeakInvestigationCase.primary_question.has(
+                        Question.public_id == (p.leaked_question_public_id or "")
+                    ),
+                )
+            )
+            .order_by(LeakInvestigationCase.id.desc())
+            .limit(1)
+        )
+        report = db.scalar(
+            select(LeakReport)
+            .where(
+                or_(
+                    LeakReport.paper_id == p.id,
+                    LeakReport.locked_paper_public_ids_json.contains(p.public_id),
+                )
+            )
+            .order_by(LeakReport.id.desc())
+            .limit(1)
+        )
+        results.append(
+            {
+                "paper_id": p.id,
+                "paper_public_id": p.public_id,
+                "unique_paper_key": p.unique_paper_key,
+                "version_number": int(getattr(p, "version_number", 1) or 1),
+                "leak_status": p.leak_status,
+                "is_paper_leaked": bool(getattr(p, "is_paper_leaked", False)),
+                "recovery_status": getattr(p, "recovery_status", "NONE"),
+                "reporter_username": (
+                    p.paper_leaked_by_username
+                    or (report.reporter_username if report else None)
+                ),
+                "leak_source": p.leak_source or (report.source.value if report else None),
+                "leaked_question_public_id": (
+                    p.leaked_question_public_id
+                    or (report.question.public_id if report and report.question else None)
+                ),
+                "leaked_setter_username": (
+                    p.leaked_setter_username
+                    or (report.affected_setter_username if report else None)
+                ),
+                "paper_leaked_at": p.paper_leaked_at or p.leak_locked_at,
+                "paper_leak_reason": p.paper_leak_reason or p.leak_lock_reason,
+                "investigation_case_public_id": inv_case.public_id if inv_case else None,
+                "investigation_case_reference": inv_case.case_reference if inv_case else None,
+                "investigation_flag": "NEEDS_INVESTIGATION",
+            }
+        )
+    return results

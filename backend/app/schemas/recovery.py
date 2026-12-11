@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -53,6 +54,12 @@ class RecoveryPackagePrepareBody(BaseModel):
     @classmethod
     def _validate_reason(cls, value: str) -> str:
         return _clean_reason(value)
+
+
+class RecoveryRegenerateBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    regeneration_mode: Literal["MINIMAL_CHANGE", "FULL"] = "MINIMAL_CHANGE"
 
 
 class SetterReplacementRequestOut(BaseModel):
@@ -107,9 +114,13 @@ class RecoveryCaseSummaryOut(BaseModel):
     difficulty: str
     original_setter_username: str
     affected_paper_public_id: str
+    affected_paper_unique_key: str | None = None
     affected_paper_version: int
     regenerated_paper_public_id: str | None = None
+    regenerated_paper_unique_key: str | None = None
     regenerated_paper_version: int | None = None
+    regeneration_mode: str | None = None
+    fallback_reason: str | None = None
     approved_replacement_public_id: str | None = None
     assigned_admin_username: str | None = None
     recovery_status: RecoveryStatus

@@ -48,6 +48,7 @@ from app.models import (
     User,
     UserRole,
 )
+from sqlalchemy import or_
 from app.models.entities import new_uuid, utc_now
 from app.schemas.question import QuestionCreate
 from app.security.audit import record_audit_event
@@ -331,6 +332,175 @@ def create_recovery_cases_for_compromise(
     return created_cases
 
 
+def create_recovery_cases_for_leak_lock(
+    db: Session,
+    *,
+    report: LeakReport,
+    investigation: LeakInvestigationCase | None,
+) -> list[ExamRecoveryCase]:
+    """Open idempotent ExamRecoveryCase rows for locked suspected setter questions & leaked primary question.
+
+    Sibling locked setter questions are inserted first and the primary reported question last so
+    newest-first listings retain the triggered question case first.
+    """
+    target_papers: list[Paper] = []
+    if getattr(report, "locked_paper_public_ids_json", None):
+        try:
+            pub_ids = json.loads(report.locked_paper_public_ids_json or "[]")
+        except Exception:
+            pub_ids = []
+        if pub_ids:
+            target_papers = list(
+                db.scalars(
+                    select(Paper)
+                    .where(
+                        Paper.public_id.in_(pub_ids),
+                        Paper.recovery_status != "SUPERSEDED",
+                    )
+                    .order_by(Paper.id.asc())
+                ).all()
+            )
+    if not target_papers:
+        if report.paper is not None and report.paper.recovery_status != "SUPERSEDED":
+            target_papers = [report.paper]
+        else:
+            target_papers = list(
+                db.scalars(
+                    select(Paper)
+                    .join(PaperQuestion, PaperQuestion.paper_id == Paper.id)
+                    .where(
+                        PaperQuestion.question_id == report.question_id,
+                        Paper.recovery_status != "SUPERSEDED",
+                    )
+                    .order_by(Paper.id.asc())
+                )
+                .unique()
+                .all()
+            )
+    if not target_papers:
+        return []
+
+    paper_ids = [p.id for p in target_papers]
+    suspected_qs = list(
+        db.scalars(
+            select(Question)
+            .join(PaperQuestion, PaperQuestion.question_id == Question.id)
+            .where(
+                PaperQuestion.paper_id.in_(paper_ids),
+                Question.security_status.in_(
+                    (
+                        QuestionSecurityStatus.SUSPECTED,
+                        QuestionSecurityStatus.QUARANTINED,
+                        QuestionSecurityStatus.PERMANENTLY_BLOCKED,
+                    )
+                ),
+            )
+            .order_by(Question.id.asc())
+        )
+        .unique()
+        .all()
+    )
+    ordered_qs = [q for q in suspected_qs if q.id != report.question_id]
+    if report.question is not None:
+        ordered_qs.append(report.question)
+
+    now = utc_now()
+    inv_id = investigation.id if investigation else None
+    actor = report.reporter_user
+    created_cases: list[ExamRecoveryCase] = []
+
+    for q in ordered_qs:
+        q_paper_ids = set(
+            db.scalars(
+                select(PaperQuestion.paper_id).where(
+                    PaperQuestion.question_id == q.id,
+                    PaperQuestion.paper_id.in_(paper_ids),
+                )
+            ).all()
+        )
+        if q.id == report.question_id and not q_paper_ids:
+            q_paper_ids = set(paper_ids)
+        latest_q_ver = db.scalar(
+            select(func.max(QuestionVersionFingerprint.version_number)).where(
+                QuestionVersionFingerprint.question_id == q.id
+            )
+        )
+        for paper in target_papers:
+            if paper.id not in q_paper_ids:
+                continue
+            existing = db.scalar(
+                select(ExamRecoveryCase).where(
+                    ExamRecoveryCase.compromised_question_id == q.id,
+                    ExamRecoveryCase.affected_paper_id == paper.id,
+                    ExamRecoveryCase.recovery_status != RecoveryStatus.RECOVERED,
+                )
+            )
+            if existing is not None:
+                if existing.investigation_id is None and inv_id is not None:
+                    existing.investigation_id = inv_id
+                continue
+
+            assign_snap, pkg_snap = _snapshot_paper_assignments_and_packages(
+                db, paper_id=paper.id
+            )
+            case = ExamRecoveryCase(
+                public_id=new_uuid(),
+                case_reference=_generate_case_reference(db),
+                investigation_id=inv_id,
+                compromised_question_id=q.id,
+                compromised_question_version=int(latest_q_ver) if latest_q_ver is not None else None,
+                affected_paper_id=paper.id,
+                affected_paper_version=int(getattr(paper, "version_number", 1) or 1),
+                regenerated_paper_id=None,
+                approved_replacement_question_id=None,
+                assigned_admin_id=actor.id if (actor and actor.role == UserRole.ADMIN) else None,
+                recovery_status=RecoveryStatus.RECOVERY_REQUIRED,
+                active_exam_policy=ActiveExamRecoveryPolicy.MANUAL_ADMIN_DECISION,
+                affected_assignments_snapshot_json=json.dumps(assign_snap, sort_keys=True),
+                package_statuses_snapshot_json=json.dumps(pkg_snap, sort_keys=True),
+                recovery_requested_at=now,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(case)
+            db.flush()
+
+            if paper.recovery_status not in {"RECOVERED", "SUPERSEDED"}:
+                paper.recovery_status = "RECOVERY_REQUIRED"
+
+            _append_recovery_history(
+                db,
+                case=case,
+                from_status=None,
+                to_status=RecoveryStatus.RECOVERY_REQUIRED,
+                actor=actor,
+                reason=f"Setter-scoped security lock opened recovery case for question {q.public_id} (needs investigation)",
+                details={
+                    "affected_assignments_count": len(assign_snap),
+                    "package_snapshots_count": len(pkg_snap),
+                },
+            )
+            record_audit_event(
+                db,
+                event_type="RECOVERY_CASE_CREATED",
+                actor_user_id=actor.id if actor else None,
+                actor_username=report.reporter_username,
+                target_type="RECOVERY_CASE",
+                target_ref=case.public_id,
+                details={
+                    "case_reference": case.case_reference,
+                    "investigation_reference": investigation.case_reference if investigation else None,
+                    "compromised_question_public_id": q.public_id,
+                    "affected_paper_public_id": paper.public_id,
+                    "affected_paper_version": case.affected_paper_version,
+                    "affected_assignments_count": len(assign_snap),
+                },
+            )
+            created_cases.append(case)
+
+    return created_cases
+
+
 def admin_request_replacement(
     db: Session,
     *,
@@ -599,7 +769,9 @@ def approve_recovery_replacement(
             "Replacement question does not reference the case's compromised question"
         )
     if rep.recovery_case_id is not None and rep.recovery_case_id != case.id:
-        raise InvalidStateError("Replacement question is bound to a different recovery case")
+        bound_case = db.get(ExamRecoveryCase, rep.recovery_case_id)
+        if bound_case is None or bound_case.compromised_question_id != case.compromised_question_id:
+            raise InvalidStateError("Replacement question is bound to a different recovery case")
     if rep.setter_id == actor.id:
         raise ForbiddenError("Setters and administrators cannot approve their own replacement questions")
     if rep.topic_id != case.compromised_question.topic_id:
@@ -712,6 +884,11 @@ def approve_recovery_replacement(
     )
     db.commit()
     quarantine_service.invalidate_question_pool_cache()
+    from app.services import violation_detector_service
+
+    violation_detector_service.detect_violations_for_paper_safe(
+        case.affected_paper_id, "REPLACEMENT_APPROVAL"
+    )
     return _get_case_or_404(db, case.public_id)
 
 
@@ -869,6 +1046,411 @@ def _pick_eligible_substitute_for_compromised_sibling(
     )  # type: ignore[return-value]
 
 
+def _find_approved_sibling_replacement(
+    db: Session,
+    *,
+    old_paper_id: int,
+    sibling: Question,
+    used_ids: set[int],
+) -> Question | None:
+    """Prefer an admin-approved replacement for a compromised sibling before drawing from pool."""
+    sib_case = db.scalar(
+        select(ExamRecoveryCase)
+        .where(
+            ExamRecoveryCase.affected_paper_id == old_paper_id,
+            ExamRecoveryCase.compromised_question_id == sibling.id,
+            ExamRecoveryCase.approved_replacement_question_id.is_not(None),
+        )
+        .order_by(ExamRecoveryCase.id.desc())
+        .limit(1)
+    )
+    cand_q: Question | None = None
+    if sib_case is not None and sib_case.approved_replacement_question_id is not None:
+        cand_q = db.scalar(
+            select(Question)
+            .options(joinedload(Question.topic), joinedload(Question.setter))
+            .where(Question.id == sib_case.approved_replacement_question_id)
+        )
+    if cand_q is None:
+        cand_q = db.scalar(
+            select(Question)
+            .options(joinedload(Question.topic), joinedload(Question.setter))
+            .where(
+                Question.replaces_question_id == sibling.id,
+                Question.status == QuestionStatus.APPROVED,
+                Question.security_status == QuestionSecurityStatus.ACTIVE,
+            )
+            .order_by(Question.id.desc())
+            .limit(1)
+        )
+    if cand_q is not None and cand_q.id not in used_ids:
+        ok, _why = quarantine_service.is_question_eligible_for_generation(db, cand_q)
+        if ok:
+            return cand_q
+    return None
+
+
+def _build_minimal_change_questions(
+    db: Session,
+    *,
+    old_paper: Paper,
+    old_pq_rows: list[PaperQuestion],
+    compromised_question_id: int,
+    rep: Question,
+    confirmed_compromised_ids: set[int],
+    max_per_setter: int,
+) -> tuple[list[Question], list[dict[str, object]], int]:
+    """Keep all unaffected unlocked questions identical; swap only compromised/locked slots."""
+    used_ids: set[int] = {compromised_question_id}
+    setter_counts: Counter[int] = Counter()
+    prelim_slots: list[Question | None] = []
+    pending_swaps: list[tuple[int, Question]] = []
+    swaps_info: list[dict[str, object]] = []
+    kept_count = 0
+
+    for idx, pq in enumerate(old_pq_rows):
+        sib = pq.question
+        if sib.id == compromised_question_id:
+            prelim_slots.append(rep)
+            used_ids.add(rep.id)
+            setter_counts[rep.setter_id] += 1
+            swaps_info.append(
+                {
+                    "position": pq.position,
+                    "replaced_public_id": sib.public_id,
+                    "new_public_id": rep.public_id,
+                    "source": "APPROVED_REPLACEMENT",
+                }
+            )
+            continue
+        sib_ok = (
+            sib.security_status == QuestionSecurityStatus.ACTIVE
+            and sib.id not in confirmed_compromised_ids
+            and sib.status in {QuestionStatus.APPROVED, QuestionStatus.LOCKED}
+        )
+        if sib_ok:
+            prelim_slots.append(sib)
+            used_ids.add(sib.id)
+            setter_counts[sib.setter_id] += 1
+            kept_count += 1
+        else:
+            prelim_slots.append(None)
+            used_ids.add(sib.id)
+            pending_swaps.append((idx, sib))
+
+    for slot_idx, comp_sib in pending_swaps:
+        approved_sib_rep = _find_approved_sibling_replacement(
+            db,
+            old_paper_id=old_paper.id,
+            sibling=comp_sib,
+            used_ids=used_ids,
+        )
+        if (
+            approved_sib_rep is not None
+            and setter_counts.get(approved_sib_rep.setter_id, 0) < max_per_setter
+        ):
+            sub_q = approved_sib_rep
+            swap_src = "APPROVED_SIBLING_REPLACEMENT"
+        else:
+            sub_q = _pick_eligible_substitute_for_compromised_sibling(
+                db,
+                sibling=comp_sib,
+                excluded_ids=used_ids,
+                setter_counts=setter_counts,
+                max_per_setter=max_per_setter,
+            )
+            swap_src = "ELIGIBLE_POOL_SUBSTITUTE"
+        prelim_slots[slot_idx] = sub_q
+        used_ids.add(sub_q.id)
+        setter_counts[sub_q.setter_id] += 1
+        swaps_info.append(
+            {
+                "position": old_pq_rows[slot_idx].position,
+                "replaced_public_id": comp_sib.public_id,
+                "new_public_id": sub_q.public_id,
+                "source": swap_src,
+            }
+        )
+
+    return [q for q in prelim_slots if q is not None], swaps_info, kept_count
+
+
+def _build_full_regeneration_questions(
+    db: Session,
+    *,
+    old_paper: Paper,
+    old_pq_rows: list[PaperQuestion],
+    compromised_question_id: int,
+    rep: Question,
+    confirmed_compromised_ids: set[int],
+    max_per_setter: int,
+) -> list[Question]:
+    """Full regeneration preserving topic quotas & setter limits with approved replacement anchored."""
+    pool = quarantine_service.get_eligible_questions_for_generation(
+        db,
+        required_status=QuestionStatus.APPROVED,
+        ignore_cache=True,
+    )
+    pool_by_id: dict[int, Question] = {
+        q.id: q
+        for q in sorted(pool, key=lambda item: item.public_id)
+        if q.id != compromised_question_id
+        and q.id not in confirmed_compromised_ids
+        and q.security_status == QuestionSecurityStatus.ACTIVE
+    }
+    pool_by_id[rep.id] = rep
+
+    # Include any approved replacements for compromised siblings too
+    for pq in old_pq_rows:
+        if pq.question.id != compromised_question_id and pq.question.security_status != QuestionSecurityStatus.ACTIVE:
+            srep = _find_approved_sibling_replacement(
+                db,
+                old_paper_id=old_paper.id,
+                sibling=pq.question,
+                used_ids={compromised_question_id},
+            )
+            if srep is not None:
+                pool_by_id[srep.id] = srep
+
+    ordered_slots: list[Question | None] = [None] * len(old_pq_rows)
+    used_ids: set[int] = {compromised_question_id, rep.id}
+    setter_counts: Counter[int] = Counter({rep.setter_id: 1})
+    rep_placed = False
+
+    for idx, pq in enumerate(old_pq_rows):
+        if pq.question_id == compromised_question_id:
+            ordered_slots[idx] = rep
+            rep_placed = True
+            break
+    if not rep_placed:
+        ordered_slots[0] = rep
+
+    old_qids = {pq.question_id for pq in old_pq_rows}
+    candidates = sorted(
+        [q for q in pool_by_id.values() if q.id not in used_ids],
+        key=lambda item: (item.id not in old_qids, item.public_id),
+    )
+
+    for idx, pq in enumerate(old_pq_rows):
+        if ordered_slots[idx] is not None:
+            continue
+        target_tid = pq.question.topic_id
+        target_diff = pq.question.difficulty
+        # Prefer exact difficulty + topic from setters with lowest usage first
+        exact_diff = [
+            q
+            for q in candidates
+            if q.id not in used_ids
+            and q.topic_id == target_tid
+            and q.difficulty == target_diff
+            and setter_counts[q.setter_id] < max_per_setter
+        ]
+        exact_diff.sort(key=lambda item: (setter_counts[item.setter_id], item.public_id))
+        chosen = exact_diff[0] if exact_diff else None
+        if chosen is None:
+            any_diff = [
+                q
+                for q in candidates
+                if q.id not in used_ids
+                and q.topic_id == target_tid
+                and setter_counts[q.setter_id] < max_per_setter
+            ]
+            any_diff.sort(key=lambda item: (setter_counts[item.setter_id], item.public_id))
+            chosen = any_diff[0] if any_diff else None
+        if chosen is None:
+            raise InsufficientQuestionPoolError(
+                f"Insufficient active eligible questions in topic '{pq.question.topic.name}' "
+                f"satisfying max_per_setter={max_per_setter} during full regeneration"
+            )
+        ordered_slots[idx] = chosen
+        used_ids.add(chosen.id)
+        setter_counts[chosen.setter_id] += 1
+
+    full_ids = [q.id for q in ordered_slots if q is not None]
+    loaded_map = {
+        q.id: q
+        for q in db.scalars(
+            select(Question)
+            .options(joinedload(Question.topic), joinedload(Question.setter))
+            .where(Question.id.in_(full_ids))
+        )
+        .unique()
+        .all()
+    }
+    return [loaded_map[qid] for qid in full_ids]
+
+
+def _validate_candidate_paper(
+    db: Session,
+    *,
+    old_paper: Paper,
+    old_pq_rows: list[PaperQuestion],
+    ordered_questions: list[Question],
+    compromised_question_id: int,
+    rep: Question,
+    confirmed_compromised_ids: set[int],
+    max_per_setter: int,
+    paper_cap: int,
+    batch: PaperBatch | None,
+    config_obj: GenerationConfig | None,
+    enforce_exact_difficulty: bool,
+) -> dict[str, object]:
+    """Run independent hard-constraint, security, and full-batch fairness/overlap validation."""
+    new_q_ids = [q.id for q in ordered_questions]
+    if len(ordered_questions) != len(old_pq_rows):
+        raise batch_generation_service.BatchValidationError(
+            f"Question count mismatch: expected {len(old_pq_rows)}, got {len(ordered_questions)}"
+        )
+    if len(ordered_questions) > paper_cap:
+        raise batch_generation_service.BatchValidationError(
+            f"Paper cap exceeded: {len(ordered_questions)} > {paper_cap}"
+        )
+    if len(set(new_q_ids)) != len(new_q_ids):
+        raise batch_generation_service.BatchValidationError(
+            "Regenerated paper contains duplicate questions"
+        )
+    if compromised_question_id in set(new_q_ids):
+        raise batch_generation_service.BatchValidationError(
+            "Regenerated paper still contains compromised question"
+        )
+    if rep.id not in set(new_q_ids):
+        raise batch_generation_service.BatchValidationError(
+            "Regenerated paper is missing the approved replacement question"
+        )
+
+    old_topics = Counter(pq.question.topic_id for pq in old_pq_rows)
+    new_topics = Counter(q.topic_id for q in ordered_questions)
+    if new_topics != old_topics:
+        raise batch_generation_service.BatchValidationError(
+            "Topic distribution changed after paper regeneration"
+        )
+
+    old_diffs = Counter(pq.question.difficulty.value for pq in old_pq_rows)
+    new_diffs = Counter(q.difficulty.value for q in ordered_questions)
+    if enforce_exact_difficulty and new_diffs != old_diffs:
+        raise batch_generation_service.BatchValidationError(
+            "Difficulty distribution changed after paper regeneration"
+        )
+
+    setter_counts = Counter(q.setter_id for q in ordered_questions)
+    for sid, cnt in setter_counts.items():
+        if cnt > max_per_setter:
+            raise batch_generation_service.BatchValidationError(
+                f"Setter limit exceeded for setter #{sid}: {cnt} > {max_per_setter}"
+            )
+
+    for q_item in ordered_questions:
+        if (
+            q_item.security_status != QuestionSecurityStatus.ACTIVE
+            or q_item.id in confirmed_compromised_ids
+        ):
+            raise batch_generation_service.BatchValidationError(
+                f"Ineligible question {q_item.public_id} found in regenerated paper"
+            )
+
+    validation_report: dict[str, object] = {
+        "paper_question_count": len(ordered_questions),
+        "topic_distribution_matched": True,
+        "difficulty_distribution_matched": new_diffs == old_diffs,
+        "setter_cap": max_per_setter,
+        "max_setter_count_observed": max(setter_counts.values()) if setter_counts else 0,
+        "compromised_excluded": True,
+        "all_questions_active": True,
+        "batch_validation_mode": "STANDALONE_PAPER",
+    }
+
+    if batch is not None and config_obj is not None:
+        topic_quotas = {
+            int(k): int(v) for k, v in json.loads(config_obj.topic_quotas_json).items()
+        }
+        diff_map = json.loads(config_obj.difficulty_map_json)
+        cfg_spec = batch_generation_service.BatchConfigSpec(
+            public_id=config_obj.public_id,
+            version=int(config_obj.version),
+            num_papers=int(config_obj.num_papers),
+            questions_per_paper=int(config_obj.questions_per_paper),
+            topic_quotas=topic_quotas,
+            max_per_setter=int(config_obj.max_per_setter),
+            difficulty_map={str(k): float(v) for k, v in diff_map.items()},
+            fairness_target_spread=float(config_obj.fairness_target_spread),
+            max_question_usage=config_obj.max_question_usage,
+            usage_cap_buffer=int(config_obj.usage_cap_buffer),
+            max_pairwise_overlap=config_obj.max_pairwise_overlap,
+            overlap_is_hard=bool(config_obj.overlap_is_hard),
+        )
+        batch_papers = list(
+            db.scalars(
+                select(Paper)
+                .where(
+                    Paper.batch_id == batch.id,
+                    Paper.recovery_status != "SUPERSEDED",
+                )
+                .order_by(Paper.id.asc())
+            ).all()
+        )
+        if len(batch_papers) == cfg_spec.num_papers:
+            batch_paper_qids: list[list[int]] = []
+            elig_by_id: dict[int, batch_generation_service.EligibleQuestion] = {
+                q_item.id: _question_to_eligible_record(
+                    q_item, treat_locked_as_approved=True
+                )
+                for q_item in ordered_questions
+            }
+            for bp in batch_papers:
+                if bp.id == old_paper.id:
+                    batch_paper_qids.append(new_q_ids)
+                    continue
+                bp_qs = list(
+                    db.scalars(
+                        select(Question)
+                        .options(joinedload(Question.topic), joinedload(Question.setter))
+                        .join(PaperQuestion, PaperQuestion.question_id == Question.id)
+                        .where(PaperQuestion.paper_id == bp.id)
+                        .order_by(PaperQuestion.position.asc())
+                    )
+                    .unique()
+                    .all()
+                )
+                qids_for_bp: list[int] = []
+                for q_bp in bp_qs:
+                    qids_for_bp.append(q_bp.id)
+                    if q_bp.id not in elig_by_id:
+                        elig_by_id[q_bp.id] = _question_to_eligible_record(
+                            q_bp, treat_locked_as_approved=True
+                        )
+                batch_paper_qids.append(qids_for_bp)
+
+            for pool_q in quarantine_service.get_eligible_questions_for_generation(
+                db, required_status=QuestionStatus.APPROVED, ignore_cache=True
+            ):
+                if pool_q.id not in elig_by_id:
+                    elig_by_id[pool_q.id] = _question_to_eligible_record(pool_q)
+
+            eff_caps = {
+                tid: batch_generation_service.effective_topic_usage_cap(
+                    num_papers=cfg_spec.num_papers,
+                    topic_quota=quota,
+                    topic_pool_size=sum(
+                        1 for eq in elig_by_id.values() if eq.topic_id == tid
+                    ),
+                    explicit_cap=cfg_spec.max_question_usage,
+                    buffer=cfg_spec.usage_cap_buffer,
+                )
+                for tid, quota in cfg_spec.topic_quotas.items()
+            }
+            fairness_stats, overlap_stats = batch_generation_service.validate_batch_independently(
+                questions_by_id=elig_by_id,
+                paper_question_ids=batch_paper_qids,
+                config=cfg_spec,
+                effective_usage_caps=eff_caps,
+            )
+            validation_report["batch_validation_mode"] = "FULL_BATCH_VALIDATED"
+            validation_report["fairness"] = [asdict(f) for f in fairness_stats]
+            validation_report["overlap"] = asdict(overlap_stats)
+
+    return validation_report
+
+
 def regenerate_and_validate_paper(
     db: Session,
     *,
@@ -876,10 +1458,17 @@ def regenerate_and_validate_paper(
     actor: User,
     ctx: SessionContext,
     raw_edit_token: str | None,
+    regeneration_mode: str = "MINIMAL_CHANGE",
 ) -> ExamRecoveryCase:
-    """Create a new immutable Paper version swapping compromised question(s) and validate all generation rules."""
+    """Create a new immutable Paper version supporting MINIMAL_CHANGE (with FULL fallback) or FULL regeneration."""
     if actor.role != UserRole.ADMIN:
         raise ForbiddenError("Only administrators can regenerate recovery papers")
+
+    requested_mode = (regeneration_mode or "MINIMAL_CHANGE").strip().upper()
+    if requested_mode not in {"MINIMAL_CHANGE", "FULL"}:
+        raise FieldValidationError(
+            "regeneration_mode", "regeneration_mode must be MINIMAL_CHANGE or FULL"
+        )
 
     case = _get_case_or_404(db, case_public_id)
     stepup_service.require_valid_edit_token(
@@ -955,8 +1544,7 @@ def regenerate_and_validate_paper(
     }
 
     ordered_questions: list[Question] = []
-    used_ids: set[int] = {case.compromised_question_id}
-    setter_counts: Counter[int] = Counter()
+    validation_report: dict[str, object] = {}
 
     try:
         ok_rep, rep_why = quarantine_service.is_question_eligible_for_generation(
@@ -965,191 +1553,98 @@ def regenerate_and_validate_paper(
         if not ok_rep:
             raise InsufficientQuestionPoolError(f"Approved replacement question ineligible: {rep_why}")
 
-        # Build replacement ordered questions matching old paper structure
-        # First pass reserves non-compromised siblings so setter_counts is accurate before choosing extras
-        prelim_slots: list[Question | None] = []
-        pending_swaps: list[tuple[int, Question]] = []
-        for idx, pq in enumerate(old_pq_rows):
-            sib = pq.question
-            if sib.id == case.compromised_question_id:
-                prelim_slots.append(rep)
-                used_ids.add(rep.id)
-                setter_counts[rep.setter_id] += 1
-                continue
-            sib_ok = (
-                sib.security_status == QuestionSecurityStatus.ACTIVE
-                and sib.id not in confirmed_compromised_ids
-                and sib.status in {QuestionStatus.APPROVED, QuestionStatus.LOCKED}
-            )
-            if sib_ok:
-                prelim_slots.append(sib)
-                used_ids.add(sib.id)
-                setter_counts[sib.setter_id] += 1
-            else:
-                prelim_slots.append(None)
-                pending_swaps.append((idx, sib))
-
-        for slot_idx, comp_sib in pending_swaps:
-            sub_q = _pick_eligible_substitute_for_compromised_sibling(
+        if requested_mode == "FULL":
+            ordered_questions = _build_full_regeneration_questions(
                 db,
-                sibling=comp_sib,
-                excluded_ids=used_ids,
-                setter_counts=setter_counts,
+                old_paper=old_paper,
+                old_pq_rows=old_pq_rows,
+                compromised_question_id=case.compromised_question_id,
+                rep=rep,
+                confirmed_compromised_ids=confirmed_compromised_ids,
                 max_per_setter=max_per_setter,
             )
-            prelim_slots[slot_idx] = sub_q
-            used_ids.add(sub_q.id)
-            setter_counts[sub_q.setter_id] += 1
+            validation_report = _validate_candidate_paper(
+                db,
+                old_paper=old_paper,
+                old_pq_rows=old_pq_rows,
+                ordered_questions=ordered_questions,
+                compromised_question_id=case.compromised_question_id,
+                rep=rep,
+                confirmed_compromised_ids=confirmed_compromised_ids,
+                max_per_setter=max_per_setter,
+                paper_cap=paper_cap,
+                batch=batch,
+                config_obj=config_obj,
+                enforce_exact_difficulty=False,
+            )
+            validation_report["regeneration_mode"] = "FULL"
+            validation_report["fallback_reason"] = None
+        else:
+            try:
+                ordered_questions, swaps_info, kept_count = _build_minimal_change_questions(
+                    db,
+                    old_paper=old_paper,
+                    old_pq_rows=old_pq_rows,
+                    compromised_question_id=case.compromised_question_id,
+                    rep=rep,
+                    confirmed_compromised_ids=confirmed_compromised_ids,
+                    max_per_setter=max_per_setter,
+                )
+                validation_report = _validate_candidate_paper(
+                    db,
+                    old_paper=old_paper,
+                    old_pq_rows=old_pq_rows,
+                    ordered_questions=ordered_questions,
+                    compromised_question_id=case.compromised_question_id,
+                    rep=rep,
+                    confirmed_compromised_ids=confirmed_compromised_ids,
+                    max_per_setter=max_per_setter,
+                    paper_cap=paper_cap,
+                    batch=batch,
+                    config_obj=config_obj,
+                    enforce_exact_difficulty=True,
+                )
+                validation_report["regeneration_mode"] = "MINIMAL_CHANGE"
+                validation_report["fallback_reason"] = None
+                validation_report["kept_unchanged_count"] = kept_count
+                validation_report["swapped_positions"] = swaps_info
+            except (
+                InsufficientQuestionPoolError,
+                batch_generation_service.BatchValidationError,
+            ) as minimal_exc:
+                # Automatically fall back to FULL regeneration when MINIMAL_CHANGE hits constraint limits
+                ordered_questions = _build_full_regeneration_questions(
+                    db,
+                    old_paper=old_paper,
+                    old_pq_rows=old_pq_rows,
+                    compromised_question_id=case.compromised_question_id,
+                    rep=rep,
+                    confirmed_compromised_ids=confirmed_compromised_ids,
+                    max_per_setter=max_per_setter,
+                )
+                validation_report = _validate_candidate_paper(
+                    db,
+                    old_paper=old_paper,
+                    old_pq_rows=old_pq_rows,
+                    ordered_questions=ordered_questions,
+                    compromised_question_id=case.compromised_question_id,
+                    rep=rep,
+                    confirmed_compromised_ids=confirmed_compromised_ids,
+                    max_per_setter=max_per_setter,
+                    paper_cap=paper_cap,
+                    batch=batch,
+                    config_obj=config_obj,
+                    enforce_exact_difficulty=False,
+                )
+                validation_report["regeneration_mode"] = "FULL_FALLBACK"
+                validation_report["fallback_reason"] = str(minimal_exc)
+                validation_report["kept_unchanged_count"] = sum(
+                    1
+                    for oq, nq in zip(old_pq_rows, ordered_questions)
+                    if oq.question_id == nq.id
+                )
 
-        ordered_questions = [q for q in prelim_slots if q is not None]
-
-        # Independent hard-constraint validation on the candidate paper
         new_q_ids = [q.id for q in ordered_questions]
-        if len(ordered_questions) != len(old_pq_rows):
-            raise batch_generation_service.BatchValidationError(
-                f"Question count mismatch: expected {len(old_pq_rows)}, got {len(ordered_questions)}"
-            )
-        if len(ordered_questions) > paper_cap:
-            raise batch_generation_service.BatchValidationError(
-                f"Paper cap exceeded: {len(ordered_questions)} > {paper_cap}"
-            )
-        if len(set(new_q_ids)) != len(new_q_ids):
-            raise batch_generation_service.BatchValidationError(
-                "Regenerated paper contains duplicate questions"
-            )
-        if case.compromised_question_id in set(new_q_ids):
-            raise batch_generation_service.BatchValidationError(
-                "Regenerated paper still contains compromised question"
-            )
-        if rep.id not in set(new_q_ids):
-            raise batch_generation_service.BatchValidationError(
-                "Regenerated paper is missing the approved replacement question"
-            )
-
-        old_topics = Counter(pq.question.topic_id for pq in old_pq_rows)
-        new_topics = Counter(q.topic_id for q in ordered_questions)
-        if new_topics != old_topics:
-            raise batch_generation_service.BatchValidationError(
-                "Topic distribution changed after paper regeneration"
-            )
-
-        old_diffs = Counter(pq.question.difficulty.value for pq in old_pq_rows)
-        new_diffs = Counter(q.difficulty.value for q in ordered_questions)
-        if new_diffs != old_diffs:
-            raise batch_generation_service.BatchValidationError(
-                "Difficulty distribution changed after paper regeneration"
-            )
-
-        for sid, cnt in setter_counts.items():
-            if cnt > max_per_setter:
-                raise batch_generation_service.BatchValidationError(
-                    f"Setter limit exceeded for setter #{sid}: {cnt} > {max_per_setter}"
-                )
-
-        for q_item in ordered_questions:
-            if q_item.security_status != QuestionSecurityStatus.ACTIVE or q_item.id in confirmed_compromised_ids:
-                raise batch_generation_service.BatchValidationError(
-                    f"Ineligible question {q_item.public_id} found in regenerated paper"
-                )
-
-        validation_report: dict[str, object] = {
-            "paper_question_count": len(ordered_questions),
-            "topic_distribution_matched": True,
-            "difficulty_distribution_matched": True,
-            "setter_cap": max_per_setter,
-            "max_setter_count_observed": max(setter_counts.values()) if setter_counts else 0,
-            "compromised_excluded": True,
-            "all_questions_active": True,
-            "batch_validation_mode": "STANDALONE_PAPER",
-        }
-
-        if batch is not None and config_obj is not None:
-            topic_quotas = {int(k): int(v) for k, v in json.loads(config_obj.topic_quotas_json).items()}
-            diff_map = json.loads(config_obj.difficulty_map_json)
-            cfg_spec = batch_generation_service.BatchConfigSpec(
-                public_id=config_obj.public_id,
-                version=int(config_obj.version),
-                num_papers=int(config_obj.num_papers),
-                questions_per_paper=int(config_obj.questions_per_paper),
-                topic_quotas=topic_quotas,
-                max_per_setter=int(config_obj.max_per_setter),
-                difficulty_map={str(k): float(v) for k, v in diff_map.items()},
-                fairness_target_spread=float(config_obj.fairness_target_spread),
-                max_question_usage=config_obj.max_question_usage,
-                usage_cap_buffer=int(config_obj.usage_cap_buffer),
-                max_pairwise_overlap=config_obj.max_pairwise_overlap,
-                overlap_is_hard=bool(config_obj.overlap_is_hard),
-            )
-            batch_papers = list(
-                db.scalars(
-                    select(Paper)
-                    .where(
-                        Paper.batch_id == batch.id,
-                        Paper.recovery_status != "SUPERSEDED",
-                    )
-                    .order_by(Paper.id.asc())
-                ).all()
-            )
-            if len(batch_papers) == cfg_spec.num_papers:
-                batch_paper_qids: list[list[int]] = []
-                elig_by_id: dict[int, batch_generation_service.EligibleQuestion] = {
-                    q_item.id: _question_to_eligible_record(
-                        q_item, treat_locked_as_approved=True
-                    )
-                    for q_item in ordered_questions
-                }
-                for bp in batch_papers:
-                    if bp.id == old_paper.id:
-                        batch_paper_qids.append(new_q_ids)
-                        continue
-                    bp_qs = list(
-                        db.scalars(
-                            select(Question)
-                            .options(joinedload(Question.topic), joinedload(Question.setter))
-                            .join(PaperQuestion, PaperQuestion.question_id == Question.id)
-                            .where(PaperQuestion.paper_id == bp.id)
-                            .order_by(PaperQuestion.position.asc())
-                        )
-                        .unique()
-                        .all()
-                    )
-                    qids_for_bp: list[int] = []
-                    for q_bp in bp_qs:
-                        qids_for_bp.append(q_bp.id)
-                        if q_bp.id not in elig_by_id:
-                            elig_by_id[q_bp.id] = _question_to_eligible_record(
-                                q_bp, treat_locked_as_approved=True
-                            )
-                    batch_paper_qids.append(qids_for_bp)
-
-                # Include all eligible questions in pool for usage coverage metric
-                for pool_q in quarantine_service.get_eligible_questions_for_generation(
-                    db, required_status=QuestionStatus.APPROVED, ignore_cache=True
-                ):
-                    if pool_q.id not in elig_by_id:
-                        elig_by_id[pool_q.id] = _question_to_eligible_record(pool_q)
-
-                eff_caps = {
-                    tid: batch_generation_service.effective_topic_usage_cap(
-                        num_papers=cfg_spec.num_papers,
-                        topic_quota=quota,
-                        topic_pool_size=sum(
-                            1 for eq in elig_by_id.values() if eq.topic_id == tid
-                        ),
-                        explicit_cap=cfg_spec.max_question_usage,
-                        buffer=cfg_spec.usage_cap_buffer,
-                    )
-                    for tid, quota in cfg_spec.topic_quotas.items()
-                }
-                fairness_stats, overlap_stats = batch_generation_service.validate_batch_independently(
-                    questions_by_id=elig_by_id,
-                    paper_question_ids=batch_paper_qids,
-                    config=cfg_spec,
-                    effective_usage_caps=eff_caps,
-                )
-                validation_report["batch_validation_mode"] = "FULL_BATCH_VALIDATED"
-                validation_report["fairness"] = [asdict(f) for f in fairness_stats]
-                validation_report["overlap"] = asdict(overlap_stats)
 
     except (
         InsufficientQuestionPoolError,
@@ -1274,6 +1769,11 @@ def regenerate_and_validate_paper(
     )
     new_paper.manifest_json = fp.manifest_json
     new_paper.fingerprint_sha256 = fp.fingerprint_sha256
+    new_paper.unique_paper_key = fingerprint_service.build_unique_paper_key(
+        paper_public_id=new_paper_pub,
+        fingerprint_sha256=fp.fingerprint_sha256,
+        paper_content_hash=new_paper.paper_content_hash,
+    )
     for pos, q_item in enumerate(ordered_questions, start=1):
         db.add(PaperQuestion(paper_id=new_paper.id, question_id=q_item.id, position=pos))
 
@@ -1328,6 +1828,11 @@ def regenerate_and_validate_paper(
         },
     )
     db.commit()
+    from app.services import violation_detector_service
+
+    violation_detector_service.detect_violations_for_paper_safe(
+        new_paper.id, "PAPER_REGENERATION"
+    )
     return _get_case_or_404(db, case.public_id)
 
 
@@ -1427,6 +1932,31 @@ def package_and_prepare_release(
 
     from app.services import answer_key_service
 
+    old_pq_by_pos = list(
+        db.scalars(
+            select(PaperQuestion)
+            .options(joinedload(PaperQuestion.question))
+            .where(PaperQuestion.paper_id == old_paper.id)
+            .order_by(PaperQuestion.position.asc())
+        )
+        .unique()
+        .all()
+    )
+    new_pq_by_pos = list(
+        db.scalars(
+            select(PaperQuestion)
+            .options(joinedload(PaperQuestion.question))
+            .where(PaperQuestion.paper_id == new_paper.id)
+            .order_by(PaperQuestion.position.asc())
+        )
+        .unique()
+        .all()
+    )
+    swap_pub_map: dict[str, str] = {case.compromised_question.public_id: rep.public_id}
+    for opq, npq in zip(old_pq_by_pos, new_pq_by_pos):
+        if opq.question_id != npq.question_id:
+            swap_pub_map[opq.question.public_id] = npq.question.public_id
+
     now = utc_now()
     had_ak_map: dict[int, bool] = {}
     for a in assignments:
@@ -1454,13 +1984,16 @@ def package_and_prepare_release(
             )
             for var in variants:
                 q_order = json.loads(var.question_order_json)
-                if old_q_pub in q_order:
-                    var.question_order_json = json.dumps(
-                        [rep.public_id if ref == old_q_pub else ref for ref in q_order]
-                    )
+                var.question_order_json = json.dumps(
+                    [swap_pub_map.get(ref, ref) for ref in q_order]
+                )
                 opt_orders = json.loads(var.option_orders_json)
-                if old_q_pub in opt_orders:
-                    opt_orders[rep.public_id] = opt_orders.pop(old_q_pub)
+                changed_opts = False
+                for old_ref, new_ref in swap_pub_map.items():
+                    if old_ref in opt_orders:
+                        opt_orders[new_ref] = opt_orders.pop(old_ref)
+                        changed_opts = True
+                if changed_opts:
                     var.option_orders_json = json.dumps(opt_orders, sort_keys=True)
         elif active_exam_policy == ActiveExamRecoveryPolicy.RESUME_FROM_CHECKPOINT:
             variants = list(
@@ -1472,13 +2005,16 @@ def package_and_prepare_release(
             )
             for var in variants:
                 q_order = json.loads(var.question_order_json)
-                if old_q_pub in q_order:
-                    var.question_order_json = json.dumps(
-                        [rep.public_id if ref == old_q_pub else ref for ref in q_order]
-                    )
+                var.question_order_json = json.dumps(
+                    [swap_pub_map.get(ref, ref) for ref in q_order]
+                )
                 opt_orders = json.loads(var.option_orders_json)
-                if old_q_pub in opt_orders:
-                    opt_orders[rep.public_id] = opt_orders.pop(old_q_pub)
+                changed_opts = False
+                for old_ref, new_ref in swap_pub_map.items():
+                    if old_ref in opt_orders:
+                        opt_orders[new_ref] = opt_orders.pop(old_ref)
+                        changed_opts = True
+                if changed_opts:
                     var.option_orders_json = json.dumps(opt_orders, sort_keys=True)
 
         # Ensure prior releases/auth codes/packages cannot be reused
@@ -1611,6 +2147,11 @@ def package_and_prepare_release(
     refreshed.affected_assignments_snapshot_json = json.dumps(a_snap, sort_keys=True)
     refreshed.package_statuses_snapshot_json = json.dumps(p_snap, sort_keys=True)
     db.commit()
+    from app.services import violation_detector_service
+
+    violation_detector_service.detect_violations_for_paper_safe(
+        new_paper.id, "PAPER_REGENERATION"
+    )
     return _get_case_or_404(db, case.public_id)
 
 
@@ -1671,8 +2212,11 @@ def finalize_recovery_on_fresh_release(
         rep_id = case.approved_replacement_question_id
         for lr in db.scalars(
             select(LeakReport).where(
-                LeakReport.question_id == case.compromised_question_id,
                 LeakReport.status == LeakReportStatus.ACTIVE_LOCK,
+                or_(
+                    LeakReport.question_id == case.compromised_question_id,
+                    LeakReport.paper_id == case.affected_paper_id,
+                ),
             )
         ).all():
             if lr.paper_id is None or lr.paper_id == case.affected_paper_id:
@@ -1699,12 +2243,51 @@ def finalize_recovery_on_fresh_release(
         old_paper = case.affected_paper
         old_paper.leak_status = "REPLACED_UNLOCKED"
         old_paper.recovery_status = "SUPERSEDED"
+        # Preserve is_paper_leaked=True on old_paper so historical PAPER LEAKED record stays intact!
 
         if case.regenerated_paper is not None:
             case.regenerated_paper.leak_status = "NONE"
+            case.regenerated_paper.is_paper_leaked = False
+            case.regenerated_paper.paper_leaked_at = None
+            case.regenerated_paper.paper_leaked_by_username = None
+            case.regenerated_paper.paper_leak_reason = None
+            case.regenerated_paper.leaked_question_public_id = None
+            case.regenerated_paper.leaked_setter_username = None
+            case.regenerated_paper.leak_source = None
             case.regenerated_paper.leak_locked_at = None
             case.regenerated_paper.leak_lock_reason = None
             case.regenerated_paper.recovery_status = "RECOVERED"
+
+        new_paper_qids = set(
+            db.scalars(
+                select(PaperQuestion.question_id).where(
+                    PaperQuestion.paper_id == assignment.paper_id
+                )
+            ).all()
+        )
+        for sib_case in db.scalars(
+            select(ExamRecoveryCase).where(
+                ExamRecoveryCase.affected_paper_id == case.affected_paper_id,
+                ExamRecoveryCase.id != case.id,
+                ExamRecoveryCase.recovery_status != RecoveryStatus.RECOVERED,
+            )
+        ).all():
+            if sib_case.compromised_question_id not in new_paper_qids:
+                sib_prev = sib_case.recovery_status
+                sib_case.regenerated_paper_id = assignment.paper_id
+                sib_case.latest_release_public_id = release.public_id
+                sib_case.recovery_status = RecoveryStatus.RECOVERED
+                sib_case.released_at = now
+                sib_case.recovered_at = now
+                sib_case.updated_at = now
+                _append_recovery_history(
+                    db,
+                    case=sib_case,
+                    from_status=sib_prev,
+                    to_status=RecoveryStatus.RECOVERED,
+                    actor=actor,
+                    reason=f"Sibling compromised question resolved jointly via {case.case_reference}",
+                )
 
         a_snap, p_snap = _snapshot_paper_assignments_and_packages(
             db, paper_id=assignment.paper_id
@@ -1777,12 +2360,22 @@ def _serialize_case_summary(case: ExamRecoveryCase) -> dict[str, object]:
         "difficulty": comp_q.difficulty.value,
         "original_setter_username": comp_q.setter.username,
         "affected_paper_public_id": case.affected_paper.public_id,
+        "affected_paper_unique_key": case.affected_paper.unique_paper_key,
         "affected_paper_version": int(case.affected_paper_version),
         "regenerated_paper_public_id": (
             case.regenerated_paper.public_id if case.regenerated_paper else None
         ),
+        "regenerated_paper_unique_key": (
+            case.regenerated_paper.unique_paper_key if case.regenerated_paper else None
+        ),
         "regenerated_paper_version": (
             int(case.regenerated_paper.version_number) if case.regenerated_paper else None
+        ),
+        "regeneration_mode": (
+            val_report.get("regeneration_mode") if isinstance(val_report, dict) else None
+        ),
+        "fallback_reason": (
+            val_report.get("fallback_reason") if isinstance(val_report, dict) else None
         ),
         "approved_replacement_public_id": (
             case.approved_replacement.public_id if case.approved_replacement else None

@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.models import JobStatus
+from app.schemas.paper import ContributingSetterOut
 from app.schemas.question import QuestionOut
 
 
@@ -136,10 +137,26 @@ class PaperBatchSummaryOut(BaseModel):
 
 class BatchPaperSummaryOut(BaseModel):
     public_id: str
+    unique_paper_key: str
     paper_index: int | None
+    version_number: int = 1
+    supersedes_paper_public_id: str | None = None
+    supersedes_paper_key: str | None = None
     manifest_content_hash: str
     paper_content_hash: str | None
     is_encrypted: bool
+    leak_status: str = "NONE"
+    is_paper_leaked: bool = False
+    paper_leaked_at: datetime | None = None
+    paper_leaked_by_username: str | None = None
+    paper_leak_reason: str | None = None
+    leaked_question_public_id: str | None = None
+    leaked_setter_username: str | None = None
+    leak_source: str | None = None
+    recovery_status: str = "NONE"
+    has_setter_limit_violation: bool = False
+    setter_limit_violation_badge: str | None = None
+    contributing_setters: list[ContributingSetterOut] = Field(default_factory=list)
     expected_scores: dict[str, float]
     created_at: datetime
 
@@ -151,7 +168,11 @@ class BatchPaperQuestionOut(BaseModel):
 
 class BatchPaperDetailOut(BaseModel):
     public_id: str
+    unique_paper_key: str
     paper_index: int | None
+    version_number: int = 1
+    supersedes_paper_public_id: str | None = None
+    supersedes_paper_key: str | None = None
     batch_public_id: str | None
     creator_username: str
     created_at: datetime
@@ -162,6 +183,18 @@ class BatchPaperDetailOut(BaseModel):
     paper_content_json: str | None
     paper_content_hash: str | None
     is_encrypted: bool
+    leak_status: str = "NONE"
+    is_paper_leaked: bool = False
+    paper_leaked_at: datetime | None = None
+    paper_leaked_by_username: str | None = None
+    paper_leak_reason: str | None = None
+    leaked_question_public_id: str | None = None
+    leaked_setter_username: str | None = None
+    leak_source: str | None = None
+    recovery_status: str = "NONE"
+    has_setter_limit_violation: bool = False
+    setter_limit_violation_badge: str | None = None
+    contributing_setters: list[ContributingSetterOut] = Field(default_factory=list)
     expected_scores: dict[str, float]
     questions: list[BatchPaperQuestionOut]
 

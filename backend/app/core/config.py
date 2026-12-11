@@ -102,6 +102,15 @@ class Settings:
     investigation_max_per_window: int = 20
     investigation_window_seconds: int = 300
     suspected_policy: str = "EXCLUDE"
+    leak_setter_scope: str = "SETTER_IN_AFFECTED_PAPERS"
+    violation_scan_interval_seconds: int = 300
+
+
+VALID_LEAK_SETTER_SCOPES: tuple[str, ...] = (
+    "PAPER_ONLY",
+    "SETTER_IN_AFFECTED_PAPERS",
+    "SETTER_ALL_QUESTIONS",
+)
 
 
 @dataclass(frozen=True)
@@ -269,6 +278,14 @@ def get_settings() -> Settings:
     suspected_policy = os.getenv("SUSPECTED_POLICY", "EXCLUDE").strip().upper()
     if suspected_policy not in {"EXCLUDE", "ALLOW"}:
         raise RuntimeError("SUSPECTED_POLICY must be EXCLUDE or ALLOW")
+    leak_setter_scope = os.getenv("LEAK_SETTER_SCOPE", "SETTER_IN_AFFECTED_PAPERS").strip().upper()
+    if leak_setter_scope not in VALID_LEAK_SETTER_SCOPES:
+        raise RuntimeError(
+            "LEAK_SETTER_SCOPE must be one of PAPER_ONLY, SETTER_IN_AFFECTED_PAPERS, SETTER_ALL_QUESTIONS"
+        )
+    violation_scan_interval_seconds = max(
+        0, int(os.getenv("VIOLATION_SCAN_INTERVAL_SECONDS", "300"))
+    )
 
     return Settings(
         database_url=database_url,
@@ -328,6 +345,8 @@ def get_settings() -> Settings:
         investigation_max_per_window=investigation_max_per_window,
         investigation_window_seconds=investigation_window_seconds,
         suspected_policy=suspected_policy,
+        leak_setter_scope=leak_setter_scope,
+        violation_scan_interval_seconds=violation_scan_interval_seconds,
     )
 
 

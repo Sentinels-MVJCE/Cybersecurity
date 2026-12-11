@@ -165,6 +165,7 @@ class SetterQuestionOut(BaseModel):
     """Question view for Setters: strictly omits internal Question ID and Setter ID."""
 
     public_id: str
+    setter_username: str
     topic_id: int
     topic_name: str
     difficulty: Difficulty

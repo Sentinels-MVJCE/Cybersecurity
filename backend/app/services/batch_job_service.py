@@ -50,6 +50,7 @@ from app.services.fingerprint_service import (
     PaperQuestionContentInput,
     SnapshotQuestionInput,
     build_split_paper_fingerprints,
+    build_unique_paper_key,
     canonical_json,
     compute_batch_idempotency_key,
     compute_question_bank_snapshot_hash,
@@ -459,6 +460,11 @@ def execute_batch_job_in_session(
 
         paper_row = Paper(
             public_id=paper_public_id,
+            unique_paper_key=build_unique_paper_key(
+                paper_public_id=paper_public_id,
+                fingerprint_sha256=fp.manifest_content_hash,
+                paper_content_hash=fp.paper_content_hash,
+            ),
             paper_index=paper_index,
             created_by=actor.id,
             created_at=now,
@@ -530,6 +536,12 @@ def execute_batch_job_in_session(
     )
 
     db.commit()
+    from app.services import violation_detector_service
+
+    for p_row, _qids in prepared_papers:
+        violation_detector_service.detect_violations_for_paper_safe(
+            p_row.id, "PAPER_GENERATION"
+        )
     return batch
 
 
@@ -789,9 +801,12 @@ def list_batch_papers_with_scores(
     papers = list(
         db.scalars(
             select(Paper)
+            .options(joinedload(Paper.supersedes_paper))
             .where(Paper.batch_id == batch_id)
             .order_by(Paper.paper_index.asc(), Paper.id.asc())
-        ).all()
+        )
+        .unique()
+        .all()
     )
     score_map: dict[int, dict[float, float]] = {
         p.id: {-1.0: 0.0, 0.0: 0.0, 1.0: 0.0} for p in papers
@@ -826,6 +841,24 @@ def list_batch_papers_with_scores(
     ]
 
 
+def list_batch_papers_setter_counts(
+    db: Session, *, batch_id: int
+) -> dict[int, dict[str, int]]:
+    """Return {paper_id: {setter_username: question_count}} in a single SQL query."""
+    rows = db.execute(
+        select(PaperQuestion.paper_id, User.username, func.count(Question.id))
+        .join(Question, Question.id == PaperQuestion.question_id)
+        .join(User, User.id == Question.setter_id)
+        .join(Paper, Paper.id == PaperQuestion.paper_id)
+        .where(Paper.batch_id == batch_id)
+        .group_by(PaperQuestion.paper_id, User.username)
+    ).all()
+    out: dict[int, dict[str, int]] = {}
+    for pid, uname, cnt in rows:
+        out.setdefault(int(pid), {})[str(uname)] = int(cnt)
+    return out
+
+
 def get_batch_paper_by_public_id(
     db: Session, *, paper_public_id: str, actor: User, record_inspection: bool = True
 ) -> Paper:
@@ -833,6 +866,7 @@ def get_batch_paper_by_public_id(
         select(Paper)
         .options(
             joinedload(Paper.creator),
+            joinedload(Paper.supersedes_paper),
             joinedload(Paper.batch).joinedload(PaperBatch.config),
             joinedload(Paper.paper_questions)
             .joinedload(PaperQuestion.question)

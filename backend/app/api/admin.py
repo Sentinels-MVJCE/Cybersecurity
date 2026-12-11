@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.api.serializers import (
     handle_service_error,
     to_batch_paper_detail_out,
+    to_batch_paper_summary_out,
     to_batch_summary_out,
     to_distribution_out,
     to_generation_config_out,
@@ -487,18 +488,17 @@ def get_paper_batch_detail(
         papers_with_scores = batch_job_service.list_batch_papers_with_scores(
             db, batch_id=batch.id, difficulty_map=diff_map
         )
+        setter_counts_map = batch_job_service.list_batch_papers_setter_counts(
+            db, batch_id=batch.id
+        )
         return PaperBatchDetailOut(
             summary=to_batch_summary_out(batch),
             papers=[
-                BatchPaperSummaryOut(
-                    public_id=p.public_id,
-                    paper_index=p.paper_index,
-                    manifest_content_hash=p.manifest_content_hash or p.fingerprint_sha256,
-                    paper_content_hash=p.paper_content_hash,
-                    is_encrypted=p.is_encrypted,
-                    expected_scores=scores,
-                    created_at=p.created_at,
-                )
+                to_batch_paper_summary_out(
+                    p,
+                    diff_map,
+                    setter_counts=setter_counts_map.get(p.id),
+                ).model_copy(update={"expected_scores": scores})
                 for p, scores in papers_with_scores
             ],
         )

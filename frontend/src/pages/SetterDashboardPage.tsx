@@ -205,6 +205,7 @@ export function SetterDashboardPage() {
               <table>
                 <thead>
                   <tr>
+                    <th>Setter ID / Ref</th>
                     <th>Topic</th>
                     <th>Difficulty</th>
                     <th>Question</th>
@@ -217,6 +218,10 @@ export function SetterDashboardPage() {
                 <tbody>
                   {items.map((q) => (
                     <tr key={q.public_id}>
+                      <td className="mono">
+                        {q.setter_username && <div>{q.setter_username}</div>}
+                        <small>ref-{q.public_id.slice(-6)}</small>
+                      </td>
                       <td>{q.topic_name}</td>
                       <td>
                         <span className="badge badge-neutral">{q.difficulty}</span>

@@ -352,3 +352,25 @@ def verify_paper_integrity(
         manifest_matches_rows=manifest_matches_rows,
         reason="; ".join(reasons) if reasons else None,
     )
+
+
+def build_unique_paper_key(
+    *,
+    paper_public_id: str,
+    fingerprint_sha256: str | None = None,
+    paper_content_hash: str | None = None,
+) -> str:
+    """Derive a deterministic non-secret unique key for a paper version.
+
+    Format: PAPER-<8 hex of public_id>-<12 hex of content/fingerprint hash>.
+    Never incorporates DEKs, master keys, Shamir shares, or answer keys.
+    """
+    prefix_raw = "".join(ch for ch in (paper_public_id or "") if ch.isalnum()).upper()
+    if len(prefix_raw) < 8:
+        prefix_raw = (prefix_raw + compute_sha256_hex(paper_public_id or "paper").upper())
+    prefix = prefix_raw[:8]
+
+    digest = (paper_content_hash or fingerprint_sha256 or "").strip().upper()
+    if len(digest) < 12 or any(ch not in "0123456789ABCDEF" for ch in digest[:12]):
+        digest = compute_sha256_hex(f"{paper_public_id}:{digest}").upper()
+    return f"PAPER-{prefix}-{digest[:12]}"

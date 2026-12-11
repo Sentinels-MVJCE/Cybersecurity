@@ -20,6 +20,7 @@ from app.services.exceptions import (
 from app.services.fingerprint_service import (
     FingerprintVerificationResult,
     PaperQuestionContentInput,
+    build_unique_paper_key,
     create_paper_fingerprint,
     verify_paper_integrity,
 )
@@ -180,6 +181,10 @@ def generate_paper(
     )
     paper.manifest_json = fp.manifest_json
     paper.fingerprint_sha256 = fp.fingerprint_sha256
+    paper.unique_paper_key = build_unique_paper_key(
+        paper_public_id=paper.public_id,
+        fingerprint_sha256=fp.fingerprint_sha256,
+    )
 
     creator = db.get(User, created_by_user_id)
     record_audit_event(
@@ -193,6 +198,11 @@ def generate_paper(
     )
 
     db.commit()
+    from app.services import violation_detector_service
+
+    violation_detector_service.detect_violations_for_paper_safe(
+        paper.id, "PAPER_GENERATION"
+    )
     return get_paper_detail(db, paper.id)
 
 
@@ -200,7 +210,13 @@ def list_papers(db: Session) -> list[Paper]:
     """List all generated papers newest-first."""
     stmt = (
         select(Paper)
-        .options(joinedload(Paper.creator), joinedload(Paper.paper_questions))
+        .options(
+            joinedload(Paper.creator),
+            joinedload(Paper.supersedes_paper),
+            joinedload(Paper.paper_questions)
+            .joinedload(PaperQuestion.question)
+            .joinedload(Question.setter),
+        )
         .order_by(Paper.created_at.desc(), Paper.id.desc())
     )
     return list(db.scalars(stmt).unique().all())
@@ -212,6 +228,7 @@ def get_paper_detail(db: Session, paper_id: int) -> Paper:
         select(Paper)
         .options(
             joinedload(Paper.creator),
+            joinedload(Paper.supersedes_paper),
             joinedload(Paper.paper_questions)
             .joinedload(PaperQuestion.question)
             .joinedload(Question.topic),

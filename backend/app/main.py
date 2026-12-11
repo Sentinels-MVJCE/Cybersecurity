@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -26,24 +27,46 @@ from app.api import (
     releases,
     stepup,
     topics,
+    violations,
 )
 from app.core.config import get_settings
 from app.core.db import get_session_factory
 from app.services.batch_job_service import recover_interrupted_jobs
 from app.services.release_memory import wipe_all_in_memory_release_state
 from app.services.release_service import recover_interrupted_releases
+from app.services.violation_detector_service import run_scheduled_violation_scan_safe
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # Fail fast on startup if required secret environment variables are missing.
-    get_settings()
+    settings = get_settings()
     with get_session_factory()() as db:
         recover_interrupted_jobs(db)
         recover_interrupted_releases(db)
+
+    stop_event = threading.Event()
+    scanner_thread: threading.Thread | None = None
+    interval = int(getattr(settings, "violation_scan_interval_seconds", 300) or 0)
+    if interval > 0:
+
+        def _periodic_violation_scan() -> None:
+            while not stop_event.wait(timeout=interval):
+                run_scheduled_violation_scan_safe()
+
+        scanner_thread = threading.Thread(
+            target=_periodic_violation_scan,
+            name="violation-rescan-worker",
+            daemon=True,
+        )
+        scanner_thread.start()
+
     try:
         yield
     finally:
+        stop_event.set()
+        if scanner_thread is not None:
+            scanner_thread.join(timeout=1.5)
         wipe_all_in_memory_release_state()
 
 
@@ -116,6 +139,7 @@ def create_app() -> FastAPI:
     app.include_router(investigations.router)
     app.include_router(quarantine.router)
     app.include_router(recovery.router)
+    app.include_router(violations.router)
 
     dist_dir = (Path(__file__).resolve().parents[2] / "frontend" / "dist").resolve()
     index_file = dist_dir / "index.html"

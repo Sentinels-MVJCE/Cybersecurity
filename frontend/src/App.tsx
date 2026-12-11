@@ -30,6 +30,7 @@ import { RecoveryDetailPage } from "./pages/RecoveryDetailPage";
 import { RecoveryManagementPage } from "./pages/RecoveryManagementPage";
 import { SecureReleasePage } from "./pages/SecureReleasePage";
 import { SetterDashboardPage } from "./pages/SetterDashboardPage";
+import { ViolationsPage } from "./pages/ViolationsPage";
 
 function RootRedirect() {
   const { user, loading } = useAuth();
@@ -84,6 +85,7 @@ export function AppRoutes() {
           <Route path="/admin/secure-release" element={<SecureReleasePage />} />
           <Route path="/admin/cbt-monitor" element={<AdminCbtMonitorPage />} />
           <Route path="/admin/investigations" element={<LeakInvestigationsPage />} />
+          <Route path="/admin/violations" element={<ViolationsPage />} />
           <Route
             path="/admin/investigations/:casePublicId"
             element={<LeakInvestigationDetailPage />}

@@ -50,6 +50,7 @@ export interface SetterSummary {
 
 export interface SetterQuestion {
   public_id: string;
+  setter_username?: string;
   topic_id: number;
   topic_name: string;
   difficulty: Difficulty;
@@ -141,22 +142,61 @@ export interface PaperQuestionItem {
   question: Question;
 }
 
+export interface ContributingSetter {
+  setter_username: string;
+  question_count: number;
+}
+
 export interface PaperSummary {
   id: number;
+  public_id?: string;
+  unique_paper_key?: string;
+  version_number?: number;
+  supersedes_paper_public_id?: string | null;
+  supersedes_paper_key?: string | null;
   creator_username: string;
   created_at: string;
   random_seed: number;
   fingerprint_sha256: string;
   question_count: number;
+  leak_status?: string;
+  is_paper_leaked?: boolean;
+  paper_leaked_at?: string | null;
+  paper_leaked_by_username?: string | null;
+  paper_leak_reason?: string | null;
+  leaked_question_public_id?: string | null;
+  leaked_setter_username?: string | null;
+  leak_source?: string | null;
+  recovery_status?: string;
+  has_setter_limit_violation?: boolean;
+  setter_limit_violation_badge?: string | null;
+  contributing_setters?: ContributingSetter[];
 }
 
 export interface PaperDetail {
   id: number;
+  public_id?: string;
+  unique_paper_key?: string;
+  version_number?: number;
+  supersedes_paper_public_id?: string | null;
+  supersedes_paper_key?: string | null;
   creator_username: string;
   created_at: string;
   random_seed: number;
   manifest_json: string;
   fingerprint_sha256: string;
+  leak_status?: string;
+  is_paper_leaked?: boolean;
+  paper_leaked_at?: string | null;
+  paper_leaked_by_username?: string | null;
+  paper_leak_reason?: string | null;
+  leaked_question_public_id?: string | null;
+  leaked_setter_username?: string | null;
+  leak_source?: string | null;
+  recovery_status?: string;
+  has_setter_limit_violation?: boolean;
+  setter_limit_violation_badge?: string | null;
+  contributing_setters?: ContributingSetter[];
   questions: PaperQuestionItem[];
 }
 
@@ -541,10 +581,26 @@ export interface PaperBatchSummary {
 
 export interface BatchPaperSummary {
   public_id: string;
+  unique_paper_key?: string;
   paper_index: number | null;
+  version_number?: number;
+  supersedes_paper_public_id?: string | null;
+  supersedes_paper_key?: string | null;
   manifest_content_hash: string;
   paper_content_hash: string | null;
   is_encrypted: boolean;
+  leak_status?: string;
+  is_paper_leaked?: boolean;
+  paper_leaked_at?: string | null;
+  paper_leaked_by_username?: string | null;
+  paper_leak_reason?: string | null;
+  leaked_question_public_id?: string | null;
+  leaked_setter_username?: string | null;
+  leak_source?: string | null;
+  recovery_status?: string;
+  has_setter_limit_violation?: boolean;
+  setter_limit_violation_badge?: string | null;
+  contributing_setters?: ContributingSetter[];
   expected_scores: Record<string, number>;
   created_at: string;
 }
@@ -556,7 +612,11 @@ export interface PaperBatchDetail {
 
 export interface BatchPaperDetail {
   public_id: string;
+  unique_paper_key?: string;
   paper_index: number | null;
+  version_number?: number;
+  supersedes_paper_public_id?: string | null;
+  supersedes_paper_key?: string | null;
   batch_public_id: string | null;
   creator_username: string;
   created_at: string;
@@ -567,6 +627,18 @@ export interface BatchPaperDetail {
   paper_content_json: string | null;
   paper_content_hash: string | null;
   is_encrypted: boolean;
+  leak_status?: string;
+  is_paper_leaked?: boolean;
+  paper_leaked_at?: string | null;
+  paper_leaked_by_username?: string | null;
+  paper_leak_reason?: string | null;
+  leaked_question_public_id?: string | null;
+  leaked_setter_username?: string | null;
+  leak_source?: string | null;
+  recovery_status?: string;
+  has_setter_limit_violation?: boolean;
+  setter_limit_violation_badge?: string | null;
+  contributing_setters?: ContributingSetter[];
   expected_scores: Record<string, number>;
   questions: PaperQuestionItem[];
 }
@@ -1105,10 +1177,77 @@ export interface AdminSecurityAlert {
   device_fingerprint: string | null;
   target_type: string;
   target_ref: string;
+  paper_public_id?: string | null;
   case_public_id?: string | null;
   investigation_flag: string;
   created_at: string;
 }
+
+export type LeakSetterScopeValue =
+  | "PAPER_ONLY"
+  | "SETTER_IN_AFFECTED_PAPERS"
+  | "SETTER_ALL_QUESTIONS";
+
+export interface LeakSetterScopeInfo {
+  leak_setter_scope: LeakSetterScopeValue;
+  updated_by_username: string | null;
+  updated_at: string | null;
+}
+
+export interface LeakedPaperReport {
+  paper_id: number;
+  paper_public_id: string;
+  unique_paper_key: string;
+  version_number: number;
+  leak_status: string;
+  is_paper_leaked: boolean;
+  recovery_status: string;
+  reporter_username: string | null;
+  leak_source: string | null;
+  leaked_question_public_id: string | null;
+  leaked_setter_username: string | null;
+  paper_leaked_at: string | null;
+  paper_leak_reason: string | null;
+  investigation_case_public_id: string | null;
+  investigation_case_reference: string | null;
+  investigation_flag: string;
+}
+
+export interface SetterLimitViolation {
+  public_id: string;
+  paper_id: number;
+  paper_public_id: string;
+  unique_paper_key: string | null;
+  paper_version: number;
+  paper_badge: string | null;
+  setter_username: string;
+  violation_type: string;
+  question_count: number;
+  limit_value: number;
+  question_public_ids: string[];
+  detection_point: string;
+  severity: string;
+  status: "OPEN" | "ACKNOWLEDGED" | "FALSE_ALARM" | "CLEARED";
+  investigation_case_public_id: string | null;
+  investigation_case_reference: string | null;
+  details: Record<string, unknown>;
+  resolved_by_username: string | null;
+  resolution_reason: string | null;
+  resolved_at: string | null;
+  detected_at: string;
+  updated_at: string;
+  indicator_notice: string;
+}
+
+export interface ViolationScanResult {
+  scanned_papers: number;
+  new_violations: number;
+  updated_violations: number;
+  cleared_violations: number;
+  open_violations: number;
+}
+
+export type RegenerationMode = "MINIMAL_CHANGE" | "FULL";
 
 export interface PaperQuestionCapInfo {
   paper_question_cap: number;
@@ -1455,9 +1594,13 @@ export interface RecoveryCaseSummary {
   difficulty: string;
   original_setter_username: string;
   affected_paper_public_id: string;
+  affected_paper_unique_key?: string | null;
   affected_paper_version: number;
   regenerated_paper_public_id: string | null;
+  regenerated_paper_unique_key?: string | null;
   regenerated_paper_version: number | null;
+  regeneration_mode?: string | null;
+  fallback_reason?: string | null;
   approved_replacement_public_id: string | null;
   assigned_admin_username: string | null;
   recovery_status: RecoveryStatus;

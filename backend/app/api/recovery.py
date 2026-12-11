@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Header, Query, status
+from fastapi import APIRouter, Body, Depends, Header, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.serializers import handle_service_error
@@ -15,6 +15,7 @@ from app.schemas.recovery import (
     RecoveryCaseSummaryOut,
     RecoveryOverviewOut,
     RecoveryPackagePrepareBody,
+    RecoveryRegenerateBody,
     RecoveryRequestReplacementBody,
     SetterReplacementRequestOut,
 )
@@ -157,6 +158,7 @@ def reject_replacement(
 @router.post("/{case_public_id}/regenerate", response_model=RecoveryCaseDetailOut)
 def regenerate_recovery_paper(
     case_public_id: str,
+    payload: RecoveryRegenerateBody | None = Body(default=None),
     current_user: User = Depends(require_admin),
     ctx: SessionContext = Depends(get_session_context),
     x_admin_edit_token: str | None = Header(default=None, alias="X-Admin-Edit-Token"),
@@ -169,6 +171,7 @@ def regenerate_recovery_paper(
             actor=current_user,
             ctx=ctx,
             raw_edit_token=x_admin_edit_token,
+            regeneration_mode=payload.regeneration_mode if payload is not None else "MINIMAL_CHANGE",
         )
         detail = recovery_service.get_recovery_case_detail(
             db, case_public_id=case_public_id

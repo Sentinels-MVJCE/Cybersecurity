@@ -89,6 +89,7 @@ class AdminSecurityAlertOut(BaseModel):
     device_fingerprint: str | None = None
     target_type: str
     target_ref: str
+    paper_public_id: str | None = None
     case_public_id: str | None = None
     investigation_flag: str
     created_at: datetime

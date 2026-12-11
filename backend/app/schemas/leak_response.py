@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -98,6 +99,13 @@ class LeakReportOut(BaseModel):
     client_request_id: str
     reason: str
     investigation_flag: str
+    leak_setter_scope: str | None = None
+    affected_setter_username: str | None = None
+    locked_setter_questions_count: int = 0
+    locked_paper_public_ids: list[str] = Field(default_factory=list)
+    setter_precaution_notice: str = (
+        "Security precaution — needs investigation, not proof of leak"
+    )
     status: LeakReportStatus
     replacement_question_public_id: str | None = None
     resolved_by_username: str | None = None
@@ -109,6 +117,46 @@ class LeakReportOut(BaseModel):
     revoked_packages_count: int = 0
     invalidated_releases_count: int = 0
     decoy_share: DecoySharePayloadOut | None = None
+
+
+class LeakedPaperReportOut(BaseModel):
+    paper_id: int
+    paper_public_id: str
+    unique_paper_key: str
+    version_number: int = 1
+    leak_status: str
+    is_paper_leaked: bool
+    recovery_status: str
+    reporter_username: str | None = None
+    leak_source: str | None = None
+    leaked_question_public_id: str | None = None
+    leaked_setter_username: str | None = None
+    paper_leaked_at: datetime | None = None
+    paper_leak_reason: str | None = None
+    investigation_case_public_id: str | None = None
+    investigation_case_reference: str | None = None
+    investigation_flag: str = "NEEDS_INVESTIGATION"
+
+
+class LeakSetterScopeOut(BaseModel):
+    leak_setter_scope: Literal[
+        "PAPER_ONLY",
+        "SETTER_IN_AFFECTED_PAPERS",
+        "SETTER_ALL_QUESTIONS",
+    ]
+    updated_by_username: str | None = None
+    updated_at: datetime | None = None
+
+
+class LeakSetterScopeUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    leak_setter_scope: Literal[
+        "PAPER_ONLY",
+        "SETTER_IN_AFFECTED_PAPERS",
+        "SETTER_ALL_QUESTIONS",
+    ]
+    reason: str | None = Field(default=None, max_length=500)
 
 
 class LeakUnlockResultOut(BaseModel):

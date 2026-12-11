@@ -8,8 +8,11 @@ import {
   fetchKeyCustodianRoster,
   fetchKeyReleaseSessions,
   fetchLeakReports,
+  fetchLeakedPapers,
   fetchPaperBatches,
   fetchPapers,
+  fetchSetterLimitViolations,
+  triggerViolationScan,
   unlockLeakFalseAlarm,
   unlockLeakWithReplacement,
 } from "../api/client";
@@ -19,9 +22,11 @@ import type {
   KeyCustodianRoster,
   KeyReleaseSession,
   LeakReportInfo,
+  LeakedPaperReport,
   PaperBatchSummary,
   PaperSummary,
   Question,
+  SetterLimitViolation,
   StepupIssueResponse,
 } from "../api/types";
 import { AdminStepupModal, EditTokenCountdown } from "../components/AdminStepupModal";
@@ -45,6 +50,9 @@ export function AdminDashboardPage() {
   const [auditEvents, setAuditEvents] = useState<AuditLogEntry[]>([]);
   const [chainValid, setChainValid] = useState<boolean>(true);
   const [leakReports, setLeakReports] = useState<LeakReportInfo[]>([]);
+  const [leakedPapers, setLeakedPapers] = useState<LeakedPaperReport[]>([]);
+  const [limitViolations, setLimitViolations] = useState<SetterLimitViolation[]>([]);
+  const [scanningViolations, setScanningViolations] = useState(false);
   const [securityAlerts, setSecurityAlerts] = useState<AdminSecurityAlert[]>([]);
   const [stepupTokensByPaper, setStepupTokensByPaper] = useState<Record<string, StepupIssueResponse>>({});
   const [pendingUnlockAction, setPendingUnlockAction] = useState<{
@@ -77,6 +85,8 @@ export function AdminDashboardPage() {
           logs,
           activeLocks,
           secAlerts,
+          leakedPaperRows,
+          violRows,
         ] = await Promise.all([
           fetchAdminQuestions({ page: 1, pageSize: 1 }),
           fetchAdminQuestions({ status: "PENDING", page: 1, pageSize: 5 }),
@@ -89,6 +99,8 @@ export function AdminDashboardPage() {
           fetchAuditLogs(1, 5),
           fetchLeakReports("ACTIVE_LOCK").catch(() => []),
           fetchAdminSecurityAlerts().catch(() => []),
+          fetchLeakedPapers().catch(() => []),
+          fetchSetterLimitViolations().catch(() => []),
         ]);
         if (!active) return;
         setMetrics({
@@ -107,6 +119,8 @@ export function AdminDashboardPage() {
         setChainValid(logs.chain_valid);
         setLeakReports(activeLocks);
         setSecurityAlerts(secAlerts);
+        setLeakedPapers(leakedPaperRows);
+        setLimitViolations(violRows);
       } catch (err) {
         if (active) {
           setError(err instanceof ApiError ? err.message : "Failed to load dashboard");
@@ -122,12 +136,28 @@ export function AdminDashboardPage() {
   }, []);
 
   async function refreshActiveLocks() {
-    const [activeLocks, secAlerts] = await Promise.all([
+    const [activeLocks, secAlerts, leakedPaperRows, violRows] = await Promise.all([
       fetchLeakReports("ACTIVE_LOCK").catch(() => []),
       fetchAdminSecurityAlerts().catch(() => []),
+      fetchLeakedPapers().catch(() => []),
+      fetchSetterLimitViolations().catch(() => []),
     ]);
     setLeakReports(activeLocks);
     setSecurityAlerts(secAlerts);
+    setLeakedPapers(leakedPaperRows);
+    setLimitViolations(violRows);
+  }
+
+  async function handleRunViolationScan() {
+    setScanningViolations(true);
+    try {
+      await triggerViolationScan();
+      await refreshActiveLocks();
+    } catch {
+      // Ignore transient refresh failure inside summary trigger
+    } finally {
+      setScanningViolations(false);
+    }
   }
 
   function getActiveTokenForPaper(paperPub: string | null): StepupIssueResponse | null {
@@ -314,11 +344,15 @@ export function AdminDashboardPage() {
                     <td className="mono">{al.session_id ?? "—"}</td>
                     <td className="mono">{al.source_ip ?? "—"}</td>
                     <td>
-                      {al.case_public_id ? (
-                        <Link to={`/admin/investigations/${al.case_public_id}`}>Open Case</Link>
-                      ) : (
-                        "—"
-                      )}
+                      <div className="actions-row">
+                        {al.paper_public_id && (
+                          <Link to={`/admin/batch-papers/${al.paper_public_id}`}>Open Paper</Link>
+                        )}
+                        {al.case_public_id && (
+                          <Link to={`/admin/investigations/${al.case_public_id}`}>Open Case</Link>
+                        )}
+                        {!al.paper_public_id && !al.case_public_id && "—"}
+                      </div>
                     </td>
                     <td>{new Date(al.created_at).toLocaleString()}</td>
                   </tr>
@@ -326,6 +360,102 @@ export function AdminDashboardPage() {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {(limitViolations.some((v) => v.status === "OPEN" || v.status === "ACKNOWLEDGED") ||
+        leakedPapers.length > 0) && (
+        <div
+          className="panel security-zone"
+          role="region"
+          aria-label="Setter-Limit Violations and Paper-Leaked Alerts"
+        >
+          <div className="panel-header">
+            <div>
+              <h3 className="panel-title">
+                Setter-Limit Violations &amp; Paper-Leaked Alerts (Report-Only)
+              </h3>
+              <p className="page-subtitle">
+                QP LEAKED (SUSPECTED) is report-only: exam delivery continues uninterrupted. PAPER LEAKED marks
+                emergency-locked papers under setter-scoped investigation.
+              </p>
+            </div>
+            <div className="actions-row">
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={scanningViolations}
+                onClick={() => void handleRunViolationScan()}
+              >
+                {scanningViolations ? "Scanning..." : "Scan Papers"}
+              </button>
+              <Link to="/admin/violations" className="btn btn-sm btn-primary">
+                Manage Violations
+              </Link>
+            </div>
+          </div>
+
+          {limitViolations
+            .filter((v) => v.status === "OPEN" || v.status === "ACKNOWLEDGED")
+            .map((v) => (
+              <div key={v.public_id} className="card" style={{ marginBottom: "0.5rem" }}>
+                <div className="actions-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+                  <div>
+                    <strong className="mono">{v.unique_paper_key ?? v.paper_public_id}</strong>{" "}
+                    <span className="badge badge-pending">
+                      {v.paper_badge ?? "QP LEAKED (SUSPECTED)"}
+                    </span>{" "}
+                    <span className="badge badge-rejected">{v.violation_type}</span>{" "}
+                    <span className="badge badge-neutral">
+                      Setter: {v.setter_username} ({v.question_count}/{v.limit_value})
+                    </span>
+                  </div>
+                  <div className="actions-row">
+                    <Link to={`/admin/batch-papers/${v.paper_public_id}`} className="btn btn-sm">
+                      Open Paper
+                    </Link>
+                    {v.investigation_case_public_id && (
+                      <Link
+                        to={`/admin/investigations/${v.investigation_case_public_id}`}
+                        className="btn btn-sm"
+                      >
+                        Open Case
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+
+          {leakedPapers.slice(0, 5).map((lp) => (
+            <div key={lp.paper_public_id} className="card" style={{ marginBottom: "0.5rem" }}>
+              <div className="actions-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+                <div>
+                  <strong className="mono">{lp.unique_paper_key}</strong>{" "}
+                  <span className="badge badge-rejected">
+                    {lp.is_paper_leaked ? "PAPER LEAKED" : lp.leak_status}
+                  </span>{" "}
+                  <span className="badge badge-neutral">
+                    Setter: {lp.leaked_setter_username ?? "—"} · Reporter: {lp.reporter_username ?? "—"}
+                  </span>{" "}
+                  <span className="badge badge-pending">{lp.investigation_flag}</span>
+                </div>
+                <div className="actions-row">
+                  <Link to={`/admin/batch-papers/${lp.paper_public_id}`} className="btn btn-sm">
+                    Open Paper
+                  </Link>
+                  {lp.investigation_case_public_id && (
+                    <Link
+                      to={`/admin/investigations/${lp.investigation_case_public_id}`}
+                      className="btn btn-sm"
+                    >
+                      Open Case
+                    </Link>
+                  )}
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
       )}
 

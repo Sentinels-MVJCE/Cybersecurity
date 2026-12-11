@@ -8,12 +8,15 @@ import {
   fetchAdminSetters,
   fetchAdminTopics,
   fetchAdminTotpStatus,
+  fetchLeakSetterScope,
   fetchPaperQuestionCap,
   startAdminTotpEnrollment,
+  updateLeakSetterScope,
   updatePaperQuestionCap,
   updateSetterStatus,
 } from "../api/client";
 import type {
+  LeakSetterScopeValue,
   SetterSummary,
   StepupIssueResponse,
   TopicAdmin,
@@ -42,16 +45,18 @@ export function AdminManagePage() {
   const [capInput, setCapInput] = useState<string>("90");
   const [capStepupOpen, setCapStepupOpen] = useState(false);
   const [capToken, setCapToken] = useState<StepupIssueResponse | null>(null);
+  const [leakScope, setLeakScope] = useState<LeakSetterScopeValue>("SETTER_IN_AFFECTED_PAPERS");
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [setterList, topicList, tStatus, capInfo] = await Promise.all([
+      const [setterList, topicList, tStatus, capInfo, scopeInfo] = await Promise.all([
         fetchAdminSetters(),
         fetchAdminTopics(),
         fetchAdminTotpStatus().catch(() => null),
         fetchPaperQuestionCap().catch(() => null),
+        fetchLeakSetterScope().catch(() => null),
       ]);
       setSetters(setterList);
       setTopics(topicList);
@@ -59,6 +64,9 @@ export function AdminManagePage() {
       if (capInfo) {
         setPaperCap(capInfo.paper_question_cap);
         setCapInput(String(capInfo.paper_question_cap));
+      }
+      if (scopeInfo) {
+        setLeakScope(scopeInfo.leak_setter_scope);
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to load management data");
@@ -83,6 +91,21 @@ export function AdminManagePage() {
       await loadAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to create setter");
+    }
+  };
+
+  const handleSaveLeakScope = async () => {
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await updateLeakSetterScope(
+        leakScope,
+        "Updated via Admin Security Configuration panel"
+      );
+      setLeakScope(updated.leak_setter_scope);
+      setNotice(`LEAK_SETTER_SCOPE updated to ${updated.leak_setter_scope}.`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to update LEAK_SETTER_SCOPE");
     }
   };
 
@@ -314,6 +337,35 @@ export function AdminManagePage() {
             }}
           >
             Raise / Update Cap (Step-Up)
+          </button>
+        </div>
+
+        <div className="actions-row" style={{ gap: "0.5rem", flexWrap: "wrap", marginTop: "0.75rem" }}>
+          <label htmlFor="leak_setter_scope_select">
+            <strong>Leak-Lock Setter Scope:</strong>
+          </label>
+          <select
+            id="leak_setter_scope_select"
+            className="select"
+            value={leakScope}
+            onChange={(e) => setLeakScope(e.target.value as LeakSetterScopeValue)}
+          >
+            <option value="SETTER_IN_AFFECTED_PAPERS">
+              SETTER_IN_AFFECTED_PAPERS (default — lock setter questions in affected papers &amp; propagate to papers using them)
+            </option>
+            <option value="PAPER_ONLY">
+              PAPER_ONLY (lock only papers containing reported question)
+            </option>
+            <option value="SETTER_ALL_QUESTIONS">
+              SETTER_ALL_QUESTIONS (lock all questions by setter across bank &amp; affected papers)
+            </option>
+          </select>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => void handleSaveLeakScope()}
+          >
+            Save Scope
           </button>
         </div>
       </div>

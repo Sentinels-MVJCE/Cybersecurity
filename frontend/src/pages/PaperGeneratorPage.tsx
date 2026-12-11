@@ -698,23 +698,62 @@ export function PaperGeneratorPage() {
               <thead>
                 <tr>
                   <th>Paper #</th>
-                  <th>Public ID</th>
+                  <th>Unique Paper Key / ID</th>
+                  <th>Status Badges</th>
                   <th>Expected Scores (-1 / 0 / +1)</th>
-                  <th>Manifest Content Hash</th>
                   <th>Encryption</th>
+                  <th>Contributing Setters</th>
                   <th>Action</th>
                 </tr>
               </thead>
               <tbody>
                 {pagedBatchPapers.map((p) => (
                   <tr key={p.public_id}>
-                    <td className="mono">#{p.paper_index}</td>
-                    <td className="mono">{p.public_id.slice(0, 12)}...</td>
+                    <td className="mono">
+                      #{p.paper_index} (v{p.version_number ?? 1})
+                    </td>
+                    <td className="mono">
+                      <div>{p.unique_paper_key ?? p.public_id.slice(0, 14)}</div>
+                      <div className="actions-row" style={{ gap: "0.35rem", marginTop: "0.2rem" }}>
+                        <small>{p.public_id.slice(0, 12)}...</small>
+                        {p.unique_paper_key && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => void navigator.clipboard?.writeText(p.unique_paper_key!)}
+                          >
+                            Copy Key
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                    <td>
+                      <div className="actions-row" style={{ gap: "0.25rem", flexWrap: "wrap" }}>
+                        {p.setter_limit_violation_badge && (
+                          <span className="badge badge-pending">
+                            {p.setter_limit_violation_badge}
+                          </span>
+                        )}
+                        {p.is_paper_leaked && (
+                          <span className="badge badge-rejected">PAPER LEAKED</span>
+                        )}
+                        {p.leak_status && p.leak_status !== "NONE" && (
+                          <span className="badge badge-rejected">{p.leak_status}</span>
+                        )}
+                        {p.recovery_status && p.recovery_status !== "NONE" && (
+                          <span className="badge badge-neutral">{p.recovery_status}</span>
+                        )}
+                        {!p.setter_limit_violation_badge &&
+                          !p.is_paper_leaked &&
+                          (!p.leak_status || p.leak_status === "NONE") && (
+                            <span className="badge badge-approved">CLEAN</span>
+                          )}
+                      </div>
+                    </td>
                     <td className="mono">
                       {p.expected_scores["-1"]} / {p.expected_scores["0"]} /{" "}
                       {p.expected_scores["+1"]}
                     </td>
-                    <td className="mono">{p.manifest_content_hash.slice(0, 20)}...</td>
                     <td>
                       <span
                         className={
@@ -724,12 +763,19 @@ export function PaperGeneratorPage() {
                         {p.is_encrypted ? "AES-GCM" : "PLAIN"}
                       </span>
                     </td>
+                    <td style={{ textAlign: "right" }}>
+                      {p.contributing_setters && p.contributing_setters.length > 0
+                        ? p.contributing_setters
+                            .map((s) => `${s.setter_username} (${s.question_count})`)
+                            .join(", ")
+                        : "—"}
+                    </td>
                     <td>
                       <Link
                         to={`/admin/batch-papers/${p.public_id}`}
                         className="btn btn-sm btn-primary"
                       >
-                        Inspect & Verify
+                        Inspect &amp; Verify
                       </Link>
                     </td>
                   </tr>
@@ -888,28 +934,69 @@ export function PaperGeneratorPage() {
             <table>
               <thead>
                 <tr>
-                  <th>Paper ID</th>
+                  <th>Paper ID / Key</th>
+                  <th>Badges</th>
                   <th>Questions</th>
                   <th>Seed</th>
-                  <th>Created By</th>
-                  <th>SHA-256 Fingerprint</th>
+                  <th>Contributing Setters</th>
                   <th>Action</th>
                 </tr>
               </thead>
               <tbody>
                 {papers.slice(0, 15).map((p) => (
                   <tr key={p.id}>
-                    <td className="mono">#{p.id}</td>
+                    <td className="mono">
+                      <div>
+                        #{p.id} (v{p.version_number ?? 1})
+                      </div>
+                      {p.unique_paper_key && (
+                        <div className="actions-row" style={{ gap: "0.35rem", marginTop: "0.2rem" }}>
+                          <small>{p.unique_paper_key}</small>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => void navigator.clipboard?.writeText(p.unique_paper_key!)}
+                          >
+                            Copy Key
+                          </button>
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <div className="actions-row" style={{ gap: "0.25rem", flexWrap: "wrap" }}>
+                        {p.setter_limit_violation_badge && (
+                          <span className="badge badge-pending">
+                            {p.setter_limit_violation_badge}
+                          </span>
+                        )}
+                        {p.is_paper_leaked && (
+                          <span className="badge badge-rejected">PAPER LEAKED</span>
+                        )}
+                        {p.leak_status && p.leak_status !== "NONE" && (
+                          <span className="badge badge-rejected">{p.leak_status}</span>
+                        )}
+                        {!p.setter_limit_violation_badge &&
+                          !p.is_paper_leaked &&
+                          (!p.leak_status || p.leak_status === "NONE") && (
+                            <span className="badge badge-approved">CLEAN</span>
+                          )}
+                      </div>
+                    </td>
                     <td>{p.question_count}</td>
                     <td className="mono">{p.random_seed}</td>
-                    <td>{p.creator_username}</td>
-                    <td className="mono">{p.fingerprint_sha256.slice(0, 24)}...</td>
+                    <td style={{ textAlign: "right" }}>
+                      {p.contributing_setters && p.contributing_setters.length > 0
+                        ? p.contributing_setters
+                            .map((s) => `${s.setter_username} (${s.question_count})`)
+                            .join(", ")
+                        : p.creator_username}
+                    </td>
                     <td>
                       <Link
                         to={`/admin/papers/${p.id}`}
                         className="btn btn-sm btn-primary"
                       >
-                        View & Verify
+                        View &amp; Verify
                       </Link>
                     </td>
                   </tr>

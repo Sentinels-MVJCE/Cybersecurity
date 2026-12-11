@@ -12,6 +12,7 @@ import {
 import type {
   ActiveExamRecoveryPolicy,
   RecoveryCaseDetail,
+  RegenerationMode,
   StepupIssueResponse,
 } from "../api/types";
 import { AdminStepupModal, EditTokenCountdown } from "../components/AdminStepupModal";
@@ -29,6 +30,7 @@ export function RecoveryDetailPage() {
   const [decisionReason, setDecisionReason] = useState("");
   const [policyChoice, setPolicyChoice] = useState<ActiveExamRecoveryPolicy>("RESTART_REQUIRED");
   const [policyReason, setPolicyReason] = useState("");
+  const [regenMode, setRegenMode] = useState<RegenerationMode>("MINIMAL_CHANGE");
 
   const [stepupToken, setStepupToken] = useState<StepupIssueResponse | null>(null);
   const [showStepupModal, setShowStepupModal] = useState(false);
@@ -189,16 +191,23 @@ export function RecoveryDetailPage() {
           <div className="card-value">
             v{detail.affected_paper_version}
           </div>
-          <div className="page-subtitle">{detail.affected_paper_public_id}</div>
+          <div className="page-subtitle mono">
+            {detail.affected_paper_unique_key ?? detail.affected_paper_public_id}
+          </div>
         </div>
         <div className="card">
           <div className="card-label">Regenerated Paper</div>
           <div className="card-value">
             {detail.regenerated_paper_version ? `v${detail.regenerated_paper_version}` : "—"}
           </div>
-          <div className="page-subtitle">
-            {detail.regenerated_paper_public_id ?? "Pending regeneration"}
+          <div className="page-subtitle mono">
+            {detail.regenerated_paper_unique_key ??
+              detail.regenerated_paper_public_id ??
+              "Pending regeneration"}
           </div>
+          {detail.regeneration_mode && (
+            <div className="page-subtitle">Mode: {detail.regeneration_mode}</div>
+          )}
         </div>
         <div className="card">
           <div className="card-label">Validation Passed</div>
@@ -368,10 +377,26 @@ export function RecoveryDetailPage() {
       </div>
 
       <div className="panel">
-        <h3 className="panel-title">3. Regenerate & Validate New Paper Version</h3>
+        <h3 className="panel-title">3. Regenerate &amp; Validate New Paper Version</h3>
         <p className="page-subtitle">
-          Creates a new immutable paper version swapping the compromised question for the approved replacement and runs the independent validator against all generation constraints.
+          Creates a new immutable paper version swapping compromised/locked question(s) and runs the independent validator against all generation constraints. Minimal change automatically falls back to full regeneration if constraints require it.
         </p>
+        <div className="actions-row" style={{ gap: "0.75rem", flexWrap: "wrap", marginBottom: "0.6rem" }}>
+          <label htmlFor="regen_mode_select">
+            <strong>Regeneration Mode:</strong>
+          </label>
+          <select
+            id="regen_mode_select"
+            className="select"
+            value={regenMode}
+            onChange={(e) => setRegenMode(e.target.value as RegenerationMode)}
+          >
+            <option value="MINIMAL_CHANGE">
+              MINIMAL_CHANGE (keep unaffected questions fixed; fallback to full on conflict)
+            </option>
+            <option value="FULL">FULL (rebuild entire paper while anchoring replacement)</option>
+          </select>
+        </div>
         <div className="actions-row">
           <button
             type="button"
@@ -384,12 +409,16 @@ export function RecoveryDetailPage() {
             }
             onClick={() =>
               void executeWithStepup(async (tok) => {
-                await regenerateRecoveryPaper(detail.public_id, tok);
-                setFeedback("New paper version regenerated and passed independent validation.");
+                const updated = await regenerateRecoveryPaper(detail.public_id, tok, regenMode);
+                setFeedback(
+                  `New paper version regenerated (${updated.regeneration_mode ?? regenMode})${
+                    updated.fallback_reason ? ` — fallback: ${updated.fallback_reason}` : ""
+                  }.`
+                );
               })
             }
           >
-            Regenerate & Validate Paper
+            Regenerate &amp; Validate Paper
           </button>
         </div>
         {detail.validation_report && (

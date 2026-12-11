@@ -598,7 +598,7 @@ def download_case_evidence(
 
 
 def create_case_for_leak_report_safe(report_id: int) -> str | None:
-    """Post-lock hook creating an investigation case in an isolated transaction without blocking locks."""
+    """Post-lock hook creating/linking one investigation case + open recovery cases without duplicates."""
     try:
         session_factory = get_session_factory()
         with session_factory() as db:
@@ -607,9 +607,6 @@ def create_case_for_leak_report_safe(report_id: int) -> str | None:
                     LeakInvestigationCase.leak_report_id == report_id
                 )
             )
-            if existing is not None:
-                return existing.public_id
-
             report = db.scalar(
                 select(LeakReport)
                 .options(joinedload(LeakReport.question), joinedload(LeakReport.paper))
@@ -618,12 +615,61 @@ def create_case_for_leak_report_safe(report_id: int) -> str | None:
             if report is None:
                 return None
 
+            if existing is None:
+                incident_stmt = select(LeakInvestigationCase).where(
+                    LeakInvestigationCase.primary_question_id == report.question_id,
+                    LeakInvestigationCase.status.notin_(
+                        (InvestigationStatus.RESOLVED, InvestigationStatus.FALSE_ALARM)
+                    ),
+                )
+                if report.paper_id is not None:
+                    incident_stmt = incident_stmt.where(
+                        (LeakInvestigationCase.primary_paper_id == report.paper_id)
+                        | LeakInvestigationCase.primary_paper_id.is_(None)
+                    )
+                existing = db.scalar(
+                    incident_stmt.order_by(LeakInvestigationCase.id.asc()).limit(1)
+                )
+
+            now = utc_now()
+            if existing is not None:
+                if existing.primary_paper_id is None and report.paper_id is not None:
+                    existing.primary_paper_id = report.paper_id
+                if (
+                    report.source == LeakReportSource.CANDIDATE_CLICK
+                    and existing.status == InvestigationStatus.NEW
+                ):
+                    existing.status = InvestigationStatus.NEEDS_INVESTIGATION
+                    existing.updated_at = now
+                record_audit_event(
+                    db,
+                    event_type="INVESTIGATION_CASE_LINKED",
+                    actor_user_id=report.reporter_user_id,
+                    actor_username=report.reporter_username,
+                    target_type="INVESTIGATION_CASE",
+                    target_ref=existing.public_id,
+                    details={
+                        "case_public_id": existing.public_id,
+                        "case_reference": existing.case_reference,
+                        "leak_report_public_id": report.public_id,
+                        "question_public_id": report.question.public_id,
+                        "paper_public_id": report.paper.public_id if report.paper else None,
+                        "investigation_flag": "NEEDS_INVESTIGATION",
+                    },
+                )
+                from app.services import recovery_service
+
+                recovery_service.create_recovery_cases_for_leak_lock(
+                    db, report=report, investigation=existing
+                )
+                db.commit()
+                return existing.public_id
+
             init_status = (
                 InvestigationStatus.NEEDS_INVESTIGATION
                 if report.source == LeakReportSource.CANDIDATE_CLICK
                 else InvestigationStatus.NEW
             )
-            now = utc_now()
             case = LeakInvestigationCase(
                 public_id=new_uuid(),
                 case_reference=_generate_case_reference(),
@@ -654,7 +700,7 @@ def create_case_for_leak_report_safe(report_id: int) -> str | None:
                     case_id=case.id,
                     from_status=None,
                     to_status=init_status,
-                    reason="Opened automatically from Share-Tripwire leak report",
+                    reason="Opened automatically from Share-Tripwire / setter-scoped leak report (needs investigation)",
                     changed_by=report.reporter_user_id,
                     changed_at=now,
                 )
@@ -674,9 +720,7 @@ def create_case_for_leak_report_safe(report_id: int) -> str | None:
                     "paper_public_id": report.paper.public_id if report.paper else None,
                     "initial_status": init_status.value,
                     "source": report.source.value,
-                    "investigation_flag": "NEEDS_INVESTIGATION"
-                    if init_status == InvestigationStatus.NEEDS_INVESTIGATION
-                    else "STANDARD",
+                    "investigation_flag": "NEEDS_INVESTIGATION",
                 },
             )
             report_count_for_q = int(
@@ -703,6 +747,11 @@ def create_case_for_leak_report_safe(report_id: int) -> str | None:
                         "investigation_flag": "NEEDS_INVESTIGATION",
                     },
                 )
+            from app.services import recovery_service
+
+            recovery_service.create_recovery_cases_for_leak_lock(
+                db, report=report, investigation=case
+            )
             db.commit()
             return case.public_id
     except Exception as exc:

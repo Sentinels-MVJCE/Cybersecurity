@@ -1646,13 +1646,87 @@ export function rejectRecoveryReplacement(
 
 export function regenerateRecoveryPaper(
   casePublicId: string,
-  editToken: string
+  editToken: string,
+  regenerationMode: import("./types").RegenerationMode = "MINIMAL_CHANGE"
 ): Promise<import("./types").RecoveryCaseDetail> {
   return request<import("./types").RecoveryCaseDetail>(
     `/api/admin/recovery-cases/${encodeURIComponent(casePublicId)}/regenerate`,
     {
       method: "POST",
       headers: { "X-Admin-Edit-Token": editToken },
+      body: JSON.stringify({ regeneration_mode: regenerationMode }),
+    }
+  );
+}
+
+export function fetchLeakedPapers(): Promise<import("./types").LeakedPaperReport[]> {
+  return request<import("./types").LeakedPaperReport[]>("/api/admin/leak-reports/leaked-papers");
+}
+
+export function fetchLeakSetterScope(): Promise<import("./types").LeakSetterScopeInfo> {
+  return request<import("./types").LeakSetterScopeInfo>("/api/admin/settings/leak-setter-scope");
+}
+
+export function updateLeakSetterScope(
+  leakSetterScope: import("./types").LeakSetterScopeValue,
+  reason?: string
+): Promise<import("./types").LeakSetterScopeInfo> {
+  return request<import("./types").LeakSetterScopeInfo>("/api/admin/settings/leak-setter-scope", {
+    method: "PUT",
+    body: JSON.stringify({
+      leak_setter_scope: leakSetterScope,
+      reason: reason || null,
+    }),
+  });
+}
+
+export function fetchSetterLimitViolations(filters?: {
+  status?: string;
+  violationType?: string;
+  paperPublicId?: string;
+  setterUsername?: string;
+}): Promise<import("./types").SetterLimitViolation[]> {
+  const params = new URLSearchParams();
+  if (filters?.status) params.set("status", filters.status);
+  if (filters?.violationType) params.set("violation_type", filters.violationType);
+  if (filters?.paperPublicId) params.set("paper_public_id", filters.paperPublicId);
+  if (filters?.setterUsername) params.set("setter_username", filters.setterUsername);
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  return request<import("./types").SetterLimitViolation[]>(`/api/admin/violations${qs}`);
+}
+
+export function triggerViolationScan(): Promise<import("./types").ViolationScanResult> {
+  return request<import("./types").ViolationScanResult>("/api/admin/violations/scan", {
+    method: "POST",
+  });
+}
+
+export function acknowledgeSetterLimitViolation(
+  violationPublicId: string,
+  reason: string,
+  editToken: string
+): Promise<import("./types").SetterLimitViolation> {
+  return request<import("./types").SetterLimitViolation>(
+    `/api/admin/violations/${encodeURIComponent(violationPublicId)}/acknowledge`,
+    {
+      method: "POST",
+      headers: { "X-Admin-Edit-Token": editToken },
+      body: JSON.stringify({ reason }),
+    }
+  );
+}
+
+export function falseAlarmSetterLimitViolation(
+  violationPublicId: string,
+  reason: string,
+  editToken: string
+): Promise<import("./types").SetterLimitViolation> {
+  return request<import("./types").SetterLimitViolation>(
+    `/api/admin/violations/${encodeURIComponent(violationPublicId)}/false-alarm`,
+    {
+      method: "POST",
+      headers: { "X-Admin-Edit-Token": editToken },
+      body: JSON.stringify({ reason }),
     }
   );
 }

@@ -15,12 +15,14 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.models import (
     CreatedVia,
+    ExamRecoveryCase,
     Question,
     QuestionEditAction,
     QuestionEditHistory,
     QuestionSecurityStatus,
     QuestionStatus,
     QuestionVersionFingerprint,
+    RecoveryStatus,
     Topic,
     User,
     UserRole,
@@ -340,6 +342,29 @@ def create_question(
 
     replaces_q_id: int | None = None
     target_q: Question | None = None
+    is_locked_setter = (
+        db.scalar(
+            select(Question.id)
+            .where(
+                Question.setter_id == setter.id,
+                Question.status.in_((QuestionStatus.LEAKED, QuestionStatus.LOCKED)),
+                Question.security_status == QuestionSecurityStatus.SUSPECTED,
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+    if (
+        is_locked_setter
+        and payload.replaces_question_public_id is None
+        and payload.replaces_question_id is None
+        and payload.recovery_case_public_id is None
+    ):
+        raise ForbiddenError(
+            "Locked setters may only submit replacements for questions locked in an open recovery case"
+        )
+
     if payload.replaces_question_public_id is not None or payload.replaces_question_id is not None:
         if payload.replaces_question_public_id is not None:
             target_q = db.scalar(
@@ -386,10 +411,49 @@ def create_question(
         payload=payload,
         replaces_question=target_q,
     )
+    if target_q is not None and linked_recovery_case is None:
+        linked_recovery_case = db.scalar(
+            select(ExamRecoveryCase)
+            .options(joinedload(ExamRecoveryCase.compromised_question).joinedload(Question.topic))
+            .where(
+                ExamRecoveryCase.compromised_question_id == target_q.id,
+                ExamRecoveryCase.recovery_status != RecoveryStatus.RECOVERED,
+            )
+            .order_by(ExamRecoveryCase.id.desc())
+            .limit(1)
+        )
     if linked_recovery_case is not None and replaces_q_id is None:
         target_q = linked_recovery_case.compromised_question
         replaces_q_id = target_q.id
         replaces_q_pub = target_q.public_id
+
+    if is_locked_setter and target_q is not None and linked_recovery_case is None:
+        raise ForbiddenError(
+            "Locked setters may only submit replacements for questions locked in an open recovery case"
+        )
+
+    if target_q is not None:
+        existing_active_rep = db.scalar(
+            select(Question.public_id).where(
+                Question.replaces_question_id == target_q.id,
+                Question.status.in_((QuestionStatus.PENDING, QuestionStatus.APPROVED)),
+            )
+        )
+        if existing_active_rep is not None:
+            raise DuplicateResourceError(
+                f"Only one active replacement is allowed per locked question "
+                f"({target_q.public_id} already has {existing_active_rep})"
+            )
+        if payload.topic_id != target_q.topic_id:
+            raise FieldValidationError(
+                "topic_id",
+                f"Replacement question topic must match original question topic ({target_q.topic.name})",
+            )
+        if payload.difficulty != target_q.difficulty:
+            raise FieldValidationError(
+                "difficulty",
+                f"Replacement question difficulty must match original question difficulty ({target_q.difficulty.value})",
+            )
 
     dup_flag_status, dup_flag_details = quarantine_service.screen_question_against_blocked(
         db,
@@ -484,6 +548,11 @@ def create_question(
     )
     quarantine_service.invalidate_question_pool_cache()
     db.commit()
+    from app.services import violation_detector_service
+
+    violation_detector_service.detect_violations_for_papers_containing_question_safe(
+        question.id, "QUESTION_INSERT"
+    )
 
     return db.scalar(_question_query_with_relations().where(Question.id == question.id))  # type: ignore[return-value]
 
@@ -680,6 +749,11 @@ def update_setter_question_by_public_id(
         },
     )
     db.commit()
+    from app.services import violation_detector_service
+
+    violation_detector_service.detect_violations_for_papers_containing_question_safe(
+        question.id, "QUESTION_EDIT"
+    )
 
     return db.scalar(_question_query_with_relations().where(Question.id == question.id))  # type: ignore[return-value]
 
@@ -775,6 +849,11 @@ def approve_question(db: Session, *, question_id: int, admin: User) -> Question:
 
     quarantine_service.invalidate_question_pool_cache()
     db.commit()
+    from app.services import violation_detector_service
+
+    violation_detector_service.detect_violations_for_papers_containing_question_safe(
+        question.id, "REPLACEMENT_APPROVAL"
+    )
     return db.scalar(_question_query_with_relations().where(Question.id == question_id))  # type: ignore[return-value]
 
 

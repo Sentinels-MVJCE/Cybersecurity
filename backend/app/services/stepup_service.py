@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.auth import verify_password
-from app.core.config import get_settings
+from app.core.config import VALID_LEAK_SETTER_SCOPES, get_settings
 from app.core.permissions import SessionContext
 from app.models import (
     AdminEditToken,
@@ -63,6 +63,7 @@ from app.services.exceptions import (
 
 DEFAULT_SETTER_LIMIT_PER_PAPER = 6
 PAPER_CAP_SETTING_KEY = "paper_question_cap"
+LEAK_SETTER_SCOPE_SETTING_KEY = "leak_setter_scope"
 
 
 def _ensure_utc(dt):
@@ -541,6 +542,7 @@ def require_valid_edit_token(
     expected_scope: StepupScopeType = StepupScopeType.PAPER,
     paper_id: int | None = None,
     expected_target_ref: str | None = None,
+    alternate_target_ref: str | None = None,
     allow_investigation_or_paper_id: int | None = None,
 ) -> AdminEditToken:
     """Enforce a valid, unrevoked, unexpired, session-bound, target-scoped step-up edit token."""
@@ -568,10 +570,11 @@ def require_valid_edit_token(
         reject_reason = "TOKEN_SESSION_MISMATCH"
     else:
         if expected_scope == StepupScopeType.INVESTIGATION:
+            accepted_refs = {r for r in (expected_target_ref, alternate_target_ref) if r}
             ok_inv = (
                 tok.scope_type == StepupScopeType.INVESTIGATION
-                and expected_target_ref is not None
-                and tok.target_ref == expected_target_ref
+                and bool(accepted_refs)
+                and tok.target_ref in accepted_refs
             )
             ok_paper = (
                 tok.scope_type == StepupScopeType.PAPER
@@ -698,6 +701,70 @@ def update_paper_question_cap(
     )
     db.commit()
     db.refresh(row)
+    return row
+
+
+def get_effective_leak_setter_scope(db: Session) -> tuple[str, str | None, object | None]:
+    settings = get_settings()
+    row = db.get(SystemSecuritySetting, LEAK_SETTER_SCOPE_SETTING_KEY)
+    if row is None or str(row.value).strip().upper() not in VALID_LEAK_SETTER_SCOPES:
+        return settings.leak_setter_scope, None, None
+    updater_name = row.updater.username if row.updater else None
+    return str(row.value).strip().upper(), updater_name, row.updated_at
+
+
+def update_leak_setter_scope(
+    db: Session,
+    *,
+    new_scope: str,
+    admin: User,
+    ctx: SessionContext,
+    reason: str | None = None,
+) -> SystemSecuritySetting:
+    """Admin-only configuration updater for LEAK_SETTER_SCOPE."""
+    if admin.role != UserRole.ADMIN:
+        raise ForbiddenError("Only administrators can configure leak setter scope")
+    cleaned_scope = new_scope.strip().upper()
+    if cleaned_scope not in VALID_LEAK_SETTER_SCOPES:
+        raise FieldValidationError(
+            "leak_setter_scope",
+            f"LEAK_SETTER_SCOPE must be one of {', '.join(VALID_LEAK_SETTER_SCOPES)}",
+        )
+    old_scope, _, _ = get_effective_leak_setter_scope(db)
+    now = utc_now()
+    row = db.get(SystemSecuritySetting, LEAK_SETTER_SCOPE_SETTING_KEY)
+    if row is None:
+        row = SystemSecuritySetting(
+            key=LEAK_SETTER_SCOPE_SETTING_KEY,
+            value=cleaned_scope,
+            updated_by=admin.id,
+            updated_at=now,
+        )
+        db.add(row)
+    else:
+        row.value = cleaned_scope
+        row.updated_by = admin.id
+        row.updated_at = now
+
+    record_audit_event(
+        db,
+        event_type="LEAK_SETTER_SCOPE_UPDATED",
+        actor_user_id=admin.id,
+        actor_username=admin.username,
+        target_type="SYSTEM_SETTING",
+        target_ref=LEAK_SETTER_SCOPE_SETTING_KEY,
+        details={
+            "old_scope": old_scope,
+            "new_scope": cleaned_scope,
+            "reason": " ".join(reason.strip().split()) if reason else None,
+            "session_id": ctx.session_id,
+            "source_ip": ctx.source_ip,
+            "device_fingerprint": ctx.device_fingerprint,
+        },
+    )
+    db.commit()
+    db.refresh(row)
+    return row
     return row
 
 
@@ -1102,11 +1169,14 @@ def admin_insert_question_in_paper(
         action=QuestionEditAction.INSERT,
     )
     _refresh_paper_manifest_after_edit(db, paper=paper, actor=admin)
-    from app.services import quarantine_service
+    from app.services import quarantine_service, violation_detector_service
 
     quarantine_service.invalidate_question_pool_cache()
     db.commit()
 
+    violation_detector_service.detect_violations_for_paper_safe(
+        paper.id, "ADMIN_STEPUP_INSERT"
+    )
     refreshed_q = question_service.get_question_for_user(db, question.id, admin)
     refreshed_p = resolve_paper_by_ref(db, paper.public_id)
     return refreshed_p, refreshed_q
@@ -1226,11 +1296,14 @@ def admin_edit_question_in_paper(
         action=QuestionEditAction.EDIT,
     )
     _refresh_paper_manifest_after_edit(db, paper=paper, actor=admin)
-    from app.services import quarantine_service
+    from app.services import quarantine_service, violation_detector_service
 
     quarantine_service.invalidate_question_pool_cache()
     db.commit()
 
+    violation_detector_service.detect_violations_for_paper_safe(
+        paper.id, "ADMIN_STEPUP_EDIT"
+    )
     refreshed_q = question_service.get_question_for_user(db, question.id, admin)
     refreshed_p = resolve_paper_by_ref(db, paper.public_id)
     return refreshed_p, refreshed_q
@@ -1307,10 +1380,13 @@ def admin_delete_question_from_paper(
         action=QuestionEditAction.DELETE,
     )
     _refresh_paper_manifest_after_edit(db, paper=paper, actor=admin)
-    from app.services import quarantine_service
+    from app.services import quarantine_service, violation_detector_service
 
     quarantine_service.invalidate_question_pool_cache()
     db.commit()
+    violation_detector_service.detect_violations_for_paper_safe(
+        paper.id, "ADMIN_STEPUP_DELETE"
+    )
     return resolve_paper_by_ref(db, paper.public_id)
 
 
@@ -1338,6 +1414,13 @@ ALERT_EVENT_TYPES = (
     "STEPUP_FAILED",
     "SUSPICIOUS_EDIT",
     "LEAK_REPORTED",
+    "SETTER_QUESTIONS_LOCKED",
+    "PAPER_LOCKED",
+    "SETTER_LIMIT_VIOLATION_DETECTED",
+    "SETTER_LIMIT_VIOLATION_CLEARED",
+    "SETTER_LIMIT_VIOLATION_ACKNOWLEDGED",
+    "SETTER_LIMIT_VIOLATION_FALSE_ALARM",
+    "VIOLATION_DETECTOR_FAILED",
     "INVESTIGATION_CASE_OPENED",
     "INVESTIGATION_SUSPECTED_MATCH",
     "INVESTIGATION_VARIANT_MATCH",
@@ -1374,6 +1457,9 @@ def list_security_alerts(db: Session, *, limit: int = 50) -> list[dict[str, obje
         case_pub = details.get("case_public_id")
         if not case_pub and row.target_type == "INVESTIGATION_CASE":
             case_pub = row.target_ref
+        paper_pub = details.get("paper_public_id")
+        if not paper_pub and row.target_type == "PAPER":
+            paper_pub = row.target_ref
         alerts.append(
             {
                 "event_type": row.event_type,
@@ -1384,6 +1470,7 @@ def list_security_alerts(db: Session, *, limit: int = 50) -> list[dict[str, obje
                 "device_fingerprint": details.get("device_fingerprint"),
                 "target_type": row.target_type,
                 "target_ref": row.target_ref,
+                "paper_public_id": paper_pub,
                 "case_public_id": case_pub,
                 "investigation_flag": str(
                     details.get("investigation_flag", "NEEDS_INVESTIGATION")

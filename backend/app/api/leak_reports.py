@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
@@ -22,7 +24,10 @@ from app.schemas.leak_response import (
     DecoySharePayloadOut,
     LeakReportCreateRequest,
     LeakReportOut,
+    LeakSetterScopeOut,
+    LeakSetterScopeUpdateRequest,
     LeakUnlockResultOut,
+    LeakedPaperReportOut,
     UnlockFalseAlarmRequest,
     UnlockWithReplacementRequest,
 )
@@ -50,6 +55,14 @@ def _to_leak_report_out(
         client_request_id=rec.client_request_id,
         reason=rec.reason,
         investigation_flag=rec.investigation_flag,
+        leak_setter_scope=getattr(rec, "leak_setter_scope", None),
+        affected_setter_username=getattr(rec, "affected_setter_username", None),
+        locked_setter_questions_count=int(getattr(rec, "locked_setter_questions_count", 0) or 0),
+        locked_paper_public_ids=(
+            json.loads(rec.locked_paper_public_ids_json)
+            if getattr(rec, "locked_paper_public_ids_json", None)
+            else []
+        ),
         status=rec.status,
         replacement_question_public_id=(
             rec.replacement_question.public_id if rec.replacement_question else None
@@ -147,6 +160,52 @@ def admin_list_leak_reports(
 ) -> list[LeakReportOut]:
     rows = leak_response_service.list_leak_reports(db, status_filter=status_filter)
     return [_to_leak_report_out(r) for r in rows]
+
+
+@router.get("/api/admin/leak-reports/leaked-papers", response_model=list[LeakedPaperReportOut])
+def admin_list_leaked_papers(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> list[LeakedPaperReportOut]:
+    rows = leak_response_service.list_leaked_papers(db)
+    return [LeakedPaperReportOut(**r) for r in rows]  # type: ignore[arg-type]
+
+
+@router.get("/api/admin/settings/leak-setter-scope", response_model=LeakSetterScopeOut)
+def get_leak_setter_scope(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> LeakSetterScopeOut:
+    scope, updater, updated_at = stepup_service.get_effective_leak_setter_scope(db)
+    return LeakSetterScopeOut(
+        leak_setter_scope=scope,  # type: ignore[arg-type]
+        updated_by_username=updater,
+        updated_at=updated_at,  # type: ignore[arg-type]
+    )
+
+
+@router.put("/api/admin/settings/leak-setter-scope", response_model=LeakSetterScopeOut)
+def update_leak_setter_scope(
+    payload: LeakSetterScopeUpdateRequest,
+    current_admin: User = Depends(require_admin),
+    ctx: SessionContext = Depends(get_session_context),
+    db: Session = Depends(get_db),
+) -> LeakSetterScopeOut:
+    try:
+        row = stepup_service.update_leak_setter_scope(
+            db,
+            new_scope=payload.leak_setter_scope,
+            admin=current_admin,
+            ctx=ctx,
+            reason=payload.reason,
+        )
+        return LeakSetterScopeOut(
+            leak_setter_scope=row.value,  # type: ignore[arg-type]
+            updated_by_username=current_admin.username,
+            updated_at=row.updated_at,
+        )
+    except ServiceError as exc:
+        raise handle_service_error(exc) from exc
 
 
 @router.post("/api/admin/papers/{paper_id}/lock", response_model=LeakReportOut)

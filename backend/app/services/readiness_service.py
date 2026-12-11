@@ -578,6 +578,11 @@ def evaluate_assignment_readiness(
         },
     )
     db.commit()
+    from app.services import violation_detector_service
+
+    violation_detector_service.detect_violations_for_paper_safe(
+        assignment.paper_id, "RELEASE_READINESS"
+    )
     return _load_readiness(db, rc.id)
 
 

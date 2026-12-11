@@ -57,6 +57,12 @@ def new_uuid() -> str:
     return str(uuid.uuid4())
 
 
+def new_default_unique_paper_key() -> str:
+    """Fallback unique non-secret paper identifier when created outside fingerprint builder."""
+    raw = uuid.uuid4().hex.upper()
+    return f"PAPER-{raw[:8]}-{raw[8:20]}"
+
+
 class UserRole(str, enum.Enum):
     SETTER = "SETTER"
     ADMIN = "ADMIN"
@@ -568,6 +574,13 @@ class Paper(Base):
     public_id: Mapped[str] = mapped_column(
         String(36), unique=True, nullable=False, index=True, default=new_uuid
     )
+    unique_paper_key: Mapped[str] = mapped_column(
+        String(48),
+        unique=True,
+        nullable=False,
+        index=True,
+        default=new_default_unique_paper_key,
+    )
     batch_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("paper_batches.id", ondelete="CASCADE"), nullable=True, index=True
     )
@@ -597,6 +610,15 @@ class Paper(Base):
     leak_status: Mapped[str] = mapped_column(String(32), default="NONE", nullable=False)
     leak_locked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     leak_lock_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_paper_leaked: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
+    paper_leaked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    paper_leaked_by_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    paper_leak_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    leaked_question_public_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    leaked_setter_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    leak_source: Mapped[str | None] = mapped_column(String(32), nullable=True)
     version_number: Mapped[int] = mapped_column(
         Integer, default=1, server_default="1", nullable=False
     )
@@ -606,8 +628,18 @@ class Paper(Base):
     recovery_status: Mapped[str] = mapped_column(
         String(32), default="NONE", server_default="NONE", nullable=False, index=True
     )
+    has_setter_limit_violation: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False, index=True
+    )
+    setter_limit_violation_badge: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
 
     creator: Mapped["User"] = relationship()
+    supersedes_paper: Mapped["Paper | None"] = relationship(
+        remote_side=[id],
+        foreign_keys=[supersedes_paper_id],
+    )
     batch: Mapped["PaperBatch | None"] = relationship(back_populates="papers")
     paper_questions: Mapped[list["PaperQuestion"]] = relationship(
         back_populates="paper",
@@ -1929,6 +1961,12 @@ class LeakReport(Base):
     investigation_flag: Mapped[str] = mapped_column(
         String(32), default="STANDARD", nullable=False
     )
+    leak_setter_scope: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    affected_setter_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    locked_setter_questions_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    locked_paper_public_ids_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[LeakReportStatus] = mapped_column(
         SAEnum(LeakReportStatus, name="leak_report_status"),
         default=LeakReportStatus.ACTIVE_LOCK,
@@ -2613,4 +2651,73 @@ class SetterReplacementRequest(Base):
     )
     requested_by_admin: Mapped["User | None"] = relationship(
         foreign_keys=[requested_by_admin_id]
+    )
+
+
+class SetterLimitViolation(Base):
+    """Non-blocking report-only record when a paper exceeds per-setter or proxy question thresholds."""
+
+    __tablename__ = "setter_limit_violations"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('OPEN','ACKNOWLEDGED','FALSE_ALARM','CLEARED')",
+            name="ck_setter_limit_violations_status",
+        ),
+        Index(
+            "uq_open_violation_per_paper_setter_ver_type",
+            "paper_id",
+            "setter_username",
+            "paper_version",
+            "violation_type",
+            unique=True,
+            sqlite_where=text("status = 'OPEN'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(36), unique=True, nullable=False, index=True, default=new_uuid
+    )
+    paper_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("papers.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    paper_public_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    paper_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    setter_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    setter_username: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    violation_type: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    question_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    limit_value: Mapped[int] = mapped_column(Integer, nullable=False)
+    question_public_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    detection_point: Mapped[str] = mapped_column(String(64), nullable=False)
+    severity: Mapped[str] = mapped_column(String(24), default="HIGH", nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), default="OPEN", server_default="OPEN", nullable=False, index=True
+    )
+    investigation_case_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("leak_investigation_cases.id", ondelete="SET NULL"), nullable=True
+    )
+    investigation_case_public_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    investigation_case_reference: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    details_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    resolved_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    resolved_by_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    resolution_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    detected_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False, index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utc_now, nullable=False
+    )
+
+    paper: Mapped["Paper"] = relationship(foreign_keys=[paper_id])
+    setter: Mapped["User | None"] = relationship(foreign_keys=[setter_id])
+    resolver: Mapped["User | None"] = relationship(foreign_keys=[resolved_by])
+    investigation_case: Mapped["LeakInvestigationCase | None"] = relationship(
+        foreign_keys=[investigation_case_id]
     )

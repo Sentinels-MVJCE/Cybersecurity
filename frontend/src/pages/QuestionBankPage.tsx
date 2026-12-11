@@ -332,10 +332,20 @@ export function QuestionBankPage() {
                 <tbody>
                   {data.items.map((q) => (
                     <tr key={q.id}>
-                      <td className="mono">#{q.id}</td>
+                      <td className="mono">
+                        <div>#{q.id}</div>
+                        <small>{q.public_id}</small>
+                      </td>
                       <td>
-                        <div>{q.author_username ?? q.setter_username}</div>
-                        <span className="badge badge-neutral">{q.created_via ?? "SETTER"}</span>
+                        <div>
+                          Setter: <code>{q.setter_username}</code>
+                        </div>
+                        {q.author_username && q.author_username !== q.setter_username && (
+                          <small>Actor: {q.author_username}</small>
+                        )}
+                        <div>
+                          <span className="badge badge-neutral">{q.created_via ?? "SETTER"}</span>
+                        </div>
                       </td>
                       <td>{q.topic_name}</td>
                       <td>

@@ -636,6 +636,11 @@ def _generate_package_locked(
             },
         )
         db.commit()
+        from app.services import violation_detector_service
+
+        violation_detector_service.detect_violations_for_paper_safe(
+            assignment.paper_id, "PACKAGE_CREATION"
+        )
         return _load_package_full(db, pkg.id), False
     except Exception:
         db.rollback()

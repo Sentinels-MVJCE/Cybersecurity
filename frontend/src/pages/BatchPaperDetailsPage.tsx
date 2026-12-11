@@ -197,6 +197,57 @@ export function BatchPaperDetailsPage() {
         <>
           <div className="card-grid">
             <div className="card">
+              <div className="card-label">Unique Paper Key (v{paper.version_number ?? 1})</div>
+              <div className="card-value mono" style={{ fontSize: 15 }}>
+                {paper.unique_paper_key ?? "—"}
+              </div>
+              {paper.unique_paper_key && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ marginTop: "0.35rem" }}
+                  onClick={() => void navigator.clipboard?.writeText(paper.unique_paper_key!)}
+                >
+                  Copy Key
+                </button>
+              )}
+              {paper.supersedes_paper_key && (
+                <div className="page-subtitle mono">Supersedes {paper.supersedes_paper_key}</div>
+              )}
+            </div>
+            <div className="card">
+              <div className="card-label">Paper Status Badges</div>
+              <div className="actions-row" style={{ gap: "0.35rem", flexWrap: "wrap", marginTop: "0.35rem" }}>
+                {paper.setter_limit_violation_badge && (
+                  <span className="badge badge-pending">{paper.setter_limit_violation_badge}</span>
+                )}
+                {paper.is_paper_leaked && (
+                  <span className="badge badge-rejected">PAPER LEAKED</span>
+                )}
+                {paper.leak_status && paper.leak_status !== "NONE" && (
+                  <span className="badge badge-rejected">{paper.leak_status}</span>
+                )}
+                {paper.recovery_status && paper.recovery_status !== "NONE" && (
+                  <span className="badge badge-neutral">{paper.recovery_status}</span>
+                )}
+                {!paper.setter_limit_violation_badge &&
+                  !paper.is_paper_leaked &&
+                  (!paper.leak_status || paper.leak_status === "NONE") && (
+                    <span className="badge badge-approved">CLEAN</span>
+                  )}
+              </div>
+            </div>
+            <div className="card">
+              <div className="card-label">Contributing Setters</div>
+              <div style={{ fontSize: 14, marginTop: "0.35rem", textAlign: "right" }}>
+                {paper.contributing_setters && paper.contributing_setters.length > 0
+                  ? paper.contributing_setters
+                      .map((s) => `${s.setter_username} (${s.question_count})`)
+                      .join(", ")
+                  : paper.creator_username}
+              </div>
+            </div>
+            <div className="card">
               <div className="card-label">Questions</div>
               <div className="card-value">{paper.questions.length}</div>
             </div>
@@ -276,9 +327,10 @@ export function BatchPaperDetailsPage() {
                 <thead>
                   <tr>
                     <th>Pos</th>
+                    <th>Question Ref</th>
                     <th>Topic</th>
                     <th>Difficulty</th>
-                    <th>Author / Via</th>
+                    <th>Setter ID / Via</th>
                     <th>Question Text</th>
                     {stepupToken && <th>Actions</th>}
                   </tr>
@@ -287,6 +339,9 @@ export function BatchPaperDetailsPage() {
                   {paper.questions.map((item) => (
                     <tr key={item.question.public_id}>
                       <td className="mono">{item.position}</td>
+                      <td className="mono">
+                        <small>{item.question.public_id}</small>
+                      </td>
                       <td>{item.question.topic_name}</td>
                       <td>
                         <span className="badge badge-neutral">
@@ -294,7 +349,9 @@ export function BatchPaperDetailsPage() {
                         </span>
                       </td>
                       <td>
-                        <div>{item.question.author_username ?? item.question.setter_username}</div>
+                        <div>
+                          Setter: <code>{item.question.setter_username}</code>
+                        </div>
                         <span className="badge badge-neutral">
                           {item.question.created_via ?? "SETTER"}
                         </span>

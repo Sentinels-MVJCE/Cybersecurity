@@ -60,7 +60,12 @@ from app.schemas.batch import (
     OverlapStatsOut,
     PaperBatchSummaryOut,
 )
-from app.schemas.paper import PaperDetailOut, PaperQuestionItemOut, PaperSummaryOut
+from app.schemas.paper import (
+    ContributingSetterOut,
+    PaperDetailOut,
+    PaperQuestionItemOut,
+    PaperSummaryOut,
+)
 from app.schemas.question import QuestionOut, SetterQuestionOut
 from app.schemas.releases import (
     AssignmentReleaseOut,
@@ -107,6 +112,7 @@ def to_setter_question_out(question: Question) -> SetterQuestionOut:
     rec_case = getattr(question, "recovery_case", None)
     return SetterQuestionOut(
         public_id=question.public_id,
+        setter_username=question.setter.username,
         topic_id=question.topic_id,
         topic_name=question.topic.name,
         difficulty=question.difficulty,
@@ -183,14 +189,57 @@ def to_question_out(question: Question) -> QuestionOut:
     )
 
 
+def _compute_contributing_setters(
+    paper: Paper,
+    *,
+    setter_counts: dict[str, int] | None = None,
+) -> list[ContributingSetterOut]:
+    counts: dict[str, int] = dict(setter_counts or {})
+    if not counts:
+        for pq in getattr(paper, "paper_questions", []) or []:
+            q_obj = getattr(pq, "question", None)
+            setter_obj = getattr(q_obj, "setter", None) if q_obj is not None else None
+            if setter_obj is not None:
+                counts[setter_obj.username] = counts.get(setter_obj.username, 0) + 1
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return [
+        ContributingSetterOut(setter_username=uname, question_count=cnt)
+        for uname, cnt in ordered
+    ]
+
+
+def _paper_lineage_and_leak_fields(paper: Paper) -> dict[str, object]:
+    sup = getattr(paper, "supersedes_paper", None)
+    return {
+        "unique_paper_key": paper.unique_paper_key,
+        "version_number": int(getattr(paper, "version_number", 1) or 1),
+        "supersedes_paper_public_id": sup.public_id if sup is not None else None,
+        "supersedes_paper_key": sup.unique_paper_key if sup is not None else None,
+        "leak_status": getattr(paper, "leak_status", "NONE"),
+        "is_paper_leaked": bool(getattr(paper, "is_paper_leaked", False)),
+        "paper_leaked_at": getattr(paper, "paper_leaked_at", None),
+        "paper_leaked_by_username": getattr(paper, "paper_leaked_by_username", None),
+        "paper_leak_reason": getattr(paper, "paper_leak_reason", None),
+        "leaked_question_public_id": getattr(paper, "leaked_question_public_id", None),
+        "leaked_setter_username": getattr(paper, "leaked_setter_username", None),
+        "leak_source": getattr(paper, "leak_source", None),
+        "recovery_status": getattr(paper, "recovery_status", "NONE"),
+        "has_setter_limit_violation": bool(getattr(paper, "has_setter_limit_violation", False)),
+        "setter_limit_violation_badge": getattr(paper, "setter_limit_violation_badge", None),
+    }
+
+
 def to_paper_summary_out(paper: Paper) -> PaperSummaryOut:
     return PaperSummaryOut(
         id=paper.id,
+        public_id=paper.public_id,
         creator_username=paper.creator.username,
         created_at=paper.created_at,
         random_seed=paper.random_seed,
         fingerprint_sha256=paper.fingerprint_sha256,
         question_count=len(paper.paper_questions),
+        contributing_setters=_compute_contributing_setters(paper),
+        **_paper_lineage_and_leak_fields(paper),  # type: ignore[arg-type]
     )
 
 
@@ -198,11 +247,14 @@ def to_paper_detail_out(paper: Paper) -> PaperDetailOut:
     ordered_items = sorted(paper.paper_questions, key=lambda pq: pq.position)
     return PaperDetailOut(
         id=paper.id,
+        public_id=paper.public_id,
         creator_username=paper.creator.username,
         created_at=paper.created_at,
         random_seed=paper.random_seed,
         manifest_json=paper.manifest_json,
         fingerprint_sha256=paper.fingerprint_sha256,
+        contributing_setters=_compute_contributing_setters(paper),
+        **_paper_lineage_and_leak_fields(paper),  # type: ignore[arg-type]
         questions=[
             PaperQuestionItemOut(
                 position=pq.position,
@@ -731,7 +783,10 @@ def compute_paper_expected_scores(
 
 
 def to_batch_paper_summary_out(
-    paper: Paper, difficulty_map: dict[str, float]
+    paper: Paper,
+    difficulty_map: dict[str, float],
+    *,
+    setter_counts: dict[str, int] | None = None,
 ) -> BatchPaperSummaryOut:
     return BatchPaperSummaryOut(
         public_id=paper.public_id,
@@ -739,6 +794,10 @@ def to_batch_paper_summary_out(
         manifest_content_hash=paper.manifest_content_hash or paper.fingerprint_sha256,
         paper_content_hash=paper.paper_content_hash,
         is_encrypted=paper.is_encrypted,
+        contributing_setters=_compute_contributing_setters(
+            paper, setter_counts=setter_counts
+        ),
+        **_paper_lineage_and_leak_fields(paper),  # type: ignore[arg-type]
         expected_scores=compute_paper_expected_scores(paper, difficulty_map),
         created_at=paper.created_at,
     )
@@ -763,6 +822,8 @@ def to_batch_paper_detail_out(paper: Paper) -> BatchPaperDetailOut:
         paper_content_json=paper.paper_content_json,
         paper_content_hash=paper.paper_content_hash,
         is_encrypted=paper.is_encrypted,
+        contributing_setters=_compute_contributing_setters(paper),
+        **_paper_lineage_and_leak_fields(paper),  # type: ignore[arg-type]
         expected_scores=compute_paper_expected_scores(paper, diff_map),
         questions=[
             BatchPaperQuestionOut(
